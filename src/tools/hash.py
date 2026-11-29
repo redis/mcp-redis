@@ -28,7 +28,9 @@ async def hset(
         r = RedisConnectionManager.get_connection()
         r.hset(name, key, str(value))
 
-        if expire_seconds is not None:
+        # EXPIRE with 0 deletes the key, so treat 0 as "no expiration"
+        # (as lpush, rpush, zadd and xadd already do).
+        if expire_seconds:
             r.expire(name, expire_seconds)
 
         return f"Field '{key}' set successfully in hash '{name}'." + (
@@ -52,7 +54,9 @@ async def hget(name: str, key: str) -> str:
     try:
         r = RedisConnectionManager.get_connection()
         value = r.hget(name, key)
-        return value if value else f"Field '{key}' not found in hash '{name}'."
+        return (
+            value if value is not None else f"Field '{key}' not found in hash '{name}'."
+        )
     except RedisError as e:
         return f"Error getting field '{key}' from hash '{name}': {str(e)}"
 
@@ -103,7 +107,7 @@ async def hgetall(name: str) -> dict:
 
 
 @mcp.tool(annotations=READ_ONLY)
-async def hexists(name: str, key: str) -> bool:
+async def hexists(name: str, key: str) -> Union[bool, str]:
     """Check if a field exists in a Redis hash.
 
     Args:

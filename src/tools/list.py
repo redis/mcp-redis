@@ -15,14 +15,32 @@ from src.common.server import mcp
 # Destructive through `expire`: the optional TTL lands on the whole list,
 # including elements this call did not push.
 @mcp.tool(annotations=WRITE_DESTRUCTIVE_NOT_IDEMPOTENT)
-async def lpush(name: str, value: FieldT, expire: Optional[int] = None) -> str:
-    """Push a value onto the left of a Redis list and optionally set an expiration time."""
+async def lpush(
+    name: str, value: Union[FieldT, List[FieldT]], expire: Optional[int] = None
+) -> str:
+    """Push one or more values onto the left of a Redis list and optionally set an expiration time.
+
+    Args:
+        name: The name of the list
+        value: A single value, or a list of values pushed in one LPUSH call.
+            Values are inserted one after another at the head, so [a, b, c]
+            results in the list starting with c, b, a.
+        expire: Optional expiration time in seconds
+
+    Returns:
+        A string confirming the push, including the new list length.
+    """
+    values = value if isinstance(value, list) else [value]
+    if not values:
+        return f"Error pushing value to list '{name}': no values provided."
     try:
         r = RedisConnectionManager.get_connection()
-        r.lpush(name, value)
+        length = r.lpush(name, *values)
         if expire:
             r.expire(name, expire)
-        return f"Value '{value}' pushed to the left of list '{name}'."
+        if isinstance(value, list):
+            return f"Pushed {len(values)} value(s) to the left of list '{name}'. List length is now {length}."
+        return f"Value '{value}' pushed to the left of list '{name}'. List length is now {length}."
     except RedisError as e:
         return f"Error pushing value to list '{name}': {str(e)}"
 
@@ -30,14 +48,30 @@ async def lpush(name: str, value: FieldT, expire: Optional[int] = None) -> str:
 # Destructive through `expire`: the optional TTL lands on the whole list,
 # including elements this call did not push.
 @mcp.tool(annotations=WRITE_DESTRUCTIVE_NOT_IDEMPOTENT)
-async def rpush(name: str, value: FieldT, expire: Optional[int] = None) -> str:
-    """Push a value onto the right of a Redis list and optionally set an expiration time."""
+async def rpush(
+    name: str, value: Union[FieldT, List[FieldT]], expire: Optional[int] = None
+) -> str:
+    """Push one or more values onto the right of a Redis list and optionally set an expiration time.
+
+    Args:
+        name: The name of the list
+        value: A single value, or a list of values pushed in one RPUSH call
+        expire: Optional expiration time in seconds
+
+    Returns:
+        A string confirming the push, including the new list length.
+    """
+    values = value if isinstance(value, list) else [value]
+    if not values:
+        return f"Error pushing value to list '{name}': no values provided."
     try:
         r = RedisConnectionManager.get_connection()
-        r.rpush(name, value)
+        length = r.rpush(name, *values)
         if expire:
             r.expire(name, expire)
-        return f"Value '{value}' pushed to the right of list '{name}'."
+        if isinstance(value, list):
+            return f"Pushed {len(values)} value(s) to the right of list '{name}'. List length is now {length}."
+        return f"Value '{value}' pushed to the right of list '{name}'. List length is now {length}."
     except RedisError as e:
         return f"Error pushing value to list '{name}': {str(e)}"
 
@@ -48,7 +82,9 @@ async def lpop(name: str) -> str:
     try:
         r = RedisConnectionManager.get_connection()
         value = r.lpop(name)
-        return value if value else f"List '{name}' is empty or does not exist."
+        return (
+            value if value is not None else f"List '{name}' is empty or does not exist."
+        )
     except RedisError as e:
         return f"Error popping value from list '{name}': {str(e)}"
 
@@ -59,7 +95,9 @@ async def rpop(name: str) -> str:
     try:
         r = RedisConnectionManager.get_connection()
         value = r.rpop(name)
-        return value if value else f"List '{name}' is empty or does not exist."
+        return (
+            value if value is not None else f"List '{name}' is empty or does not exist."
+        )
     except RedisError as e:
         return f"Error popping value from list '{name}': {str(e)}"
 
@@ -83,7 +121,7 @@ async def lrange(name: str, start: int, stop: int) -> Union[str, List[str]]:
 
 
 @mcp.tool(annotations=READ_ONLY)
-async def llen(name: str) -> int:
+async def llen(name: str) -> Union[int, str]:
     """Get the length of a Redis list."""
     try:
         r = RedisConnectionManager.get_connection()
