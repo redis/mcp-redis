@@ -76,6 +76,16 @@ ENTRAID_CFG = {
     "resource": os.getenv("REDIS_ENTRAID_RESOURCE", "https://redis.azure.com/"),
 }
 
+# MCP transport configuration
+MCP_TRANSPORTS = ("stdio", "streamable-http")
+
+MCP_CFG = {
+    "transport": os.getenv("MCP_TRANSPORT", "stdio"),
+    # Only used by the streamable-http transport
+    "http_host": os.getenv("MCP_HTTP_HOST", "127.0.0.1"),
+    "http_port": int(os.getenv("MCP_HTTP_PORT", 8000)),
+}
+
 # ConvAI API configuration
 MCP_DOCS_SEARCH_URL = os.getenv(
     "MCP_DOCS_SEARCH_URL", "https://redis.io/convai/api/docs/search"
@@ -162,6 +172,13 @@ def set_redis_config_from_cli(config: dict):
         else:
             # Convert other values to strings
             REDIS_CFG[key] = str(value) if value is not None else None
+
+
+def set_mcp_config_from_cli(config: dict):
+    """Update the MCP transport configuration from CLI parameters."""
+    for key, value in config.items():
+        if value is not None:
+            MCP_CFG[key] = int(value) if key == "http_port" else str(value)
 
 
 def set_entraid_config_from_cli(config: dict):

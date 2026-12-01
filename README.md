@@ -36,6 +36,7 @@ The Redis MCP Server is a **natural language interface** designed for agentic ap
   - [Development Installation](#development-installation)
   - [With Docker](#with-docker)
 - [Configuration](#configuration)
+  - [Transports](#transports)
   - [Redis ACL](#redis-acl)
   - [Restricting the exposed tools](#restricting-the-exposed-tools)
   - [Configuration via command line arguments](#configuration-via-command-line-arguments)
@@ -62,7 +63,7 @@ The Redis MCP Server is a **natural language interface** designed for agentic ap
 - **Search & Filtering**: Supports efficient data retrieval and searching in Redis.
 - **Scalable & Lightweight**: Designed for **high-performance** data operations.
 - **EntraID Authentication**: Native support for Azure Active Directory authentication with Azure Managed Redis.
-- The Redis MCP Server supports the `stdio` [transport](https://modelcontextprotocol.io/docs/concepts/transports#standard-input%2Foutput-stdio). Support to the `stremable-http` transport will be added in the future.
+- The Redis MCP Server supports the `stdio` [transport](https://modelcontextprotocol.io/docs/concepts/transports#standard-input%2Foutput-stdio) (the default) and the `streamable-http` [transport](https://modelcontextprotocol.io/docs/concepts/transports#streamable-http) for running it as a remote server ([details](#transports)).
 
 ## Tools
 
@@ -289,6 +290,47 @@ To use the official [Redis MCP Docker](https://hub.docker.com/r/mcp/redis) image
 The Redis MCP Server can be configured in two ways: via command line arguments or via environment variables.
 The precedence is: command line arguments > environment variables > default values.
 
+### Transports
+
+By default the server speaks MCP over `stdio`: the MCP client starts it as a local process. Nothing changes unless you select another transport.
+
+To run it as a standalone server that clients reach over the network, select the `streamable-http` transport:
+
+```sh
+uvx --from redis-mcp-server@latest redis-mcp-server \
+  --url redis://localhost:6379/0 \
+  --transport streamable-http
+```
+
+The server then listens on `http://127.0.0.1:8000/mcp`. Use `--http-host` and `--http-port` (or `MCP_HTTP_HOST` and `MCP_HTTP_PORT`) to change the address, for example `--http-host 0.0.0.0` to accept connections from other machines or from outside a container:
+
+```sh
+docker run --rm -p 8000:8000 \
+  -e MCP_TRANSPORT=streamable-http \
+  -e MCP_HTTP_HOST=0.0.0.0 \
+  -e REDIS_HOST=<redis_hostname> \
+  -e REDIS_PWD=<redis_password> \
+  mcp-redis
+```
+
+A client configuration then points at the URL instead of a command, for example in VS Code:
+
+```json
+{
+  "servers": {
+    "redis": {
+      "type": "http",
+      "url": "http://localhost:8000/mcp"
+    }
+  }
+}
+```
+
+> [!WARNING]
+> The `streamable-http` transport does not authenticate clients. Anyone who can reach the address can call every exposed tool with the Redis credentials the server was started with. Keep it bound to `127.0.0.1`, or restrict network access to it and put it behind a proxy or gateway that authenticates callers. Consider [restricting the exposed tools](#restricting-the-exposed-tools) and a [Redis ACL](#redis-acl) user with only the permissions the tools need.
+
+While bound to a loopback address (`127.0.0.1`, `localhost` or `::1`), the server only accepts requests whose `Host` header names a loopback address, which protects a locally running server from DNS rebinding. Bound to any other address it accepts requests under whatever name it is reached by.
+
 ### Redis ACL
 
 You can configure Redis ACL to restrict the access to the Redis database. For example, to create a read-only user:
@@ -377,6 +419,9 @@ uvx --from redis-mcp-server@latest redis-mcp-server --help
 - `--ssl-cert-reqs` - SSL certificate requirements (default: required)
 - `--ssl-ca-certs` - Path to CA certificates file
 - `--cluster-mode` - Enable Redis cluster mode
+- `--transport` - MCP transport, `stdio` or `streamable-http` (default: stdio)
+- `--http-host` - Host the `streamable-http` transport listens on (default: 127.0.0.1)
+- `--http-port` - Port the `streamable-http` transport listens on (default: 8000)
 
 ### Configuration via Environment Variables
 
@@ -397,6 +442,9 @@ If desired, you can use environment variables. Defaults are provided for all var
 | `REDIS_SSL_CA_CERTS` | Path to the trusted CA certificates file                  | None          |
 | `REDIS_CLUSTER_MODE` | Enable Redis Cluster mode                                 | `False`       |
 | `MCP_REDIS_ALLOWED_TOOLS` | Comma-separated names of the only tools to expose ([details](#restricting-the-exposed-tools)) | All tools |
+| `MCP_TRANSPORT`      | MCP transport, `stdio` or `streamable-http` ([details](#transports)) | `"stdio"`     |
+| `MCP_HTTP_HOST`      | Host the `streamable-http` transport listens on           | `"127.0.0.1"` |
+| `MCP_HTTP_PORT`      | Port the `streamable-http` transport listens on           | `8000`        |
 
 
 ### EntraID Authentication for Azure Managed Redis

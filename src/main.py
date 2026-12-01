@@ -4,11 +4,14 @@ import logging
 import click
 
 from src.common.config import (
+    MCP_CFG,
+    MCP_TRANSPORTS,
     parse_redis_uri,
     set_redis_config_from_cli,
     set_entraid_config_from_cli,
+    set_mcp_config_from_cli,
 )
-from src.common.server import mcp
+from src.common.server import LOOPBACK_HOSTS, configure_http_transport, mcp
 from src.common.logging_utils import configure_logging
 
 
@@ -20,7 +23,33 @@ class RedisMCPServer:
         self._logger.info("Starting the Redis MCP Server")
 
     def run(self):
-        mcp.run()
+        transport = MCP_CFG["transport"]
+        if transport not in MCP_TRANSPORTS:
+            raise ValueError(
+                f"Unsupported MCP transport: {transport!r}. "
+                f"Supported transports: {', '.join(MCP_TRANSPORTS)}"
+            )
+
+        if transport == "streamable-http":
+            host, port = MCP_CFG["http_host"], MCP_CFG["http_port"]
+            configure_http_transport(mcp, host, port)
+            self._logger.info(
+                "Serving MCP over streamable HTTP at http://%s:%s%s",
+                host,
+                port,
+                mcp.settings.streamable_http_path,
+            )
+            if host not in LOOPBACK_HOSTS:
+                self._logger.warning(
+                    "The streamable-http transport does not authenticate clients: "
+                    "anyone who can reach %s:%s can call the exposed tools. "
+                    "Restrict network access to it or put it behind an "
+                    "authenticating proxy.",
+                    host,
+                    port,
+                )
+
+        mcp.run(transport=transport)
 
 
 @click.command()
@@ -43,6 +72,21 @@ class RedisMCPServer:
 )
 @click.option("--ssl-ca-certs", help="Path to CA certificates file")
 @click.option("--cluster-mode", is_flag=True, help="Enable Redis cluster mode")
+# MCP transport options
+@click.option(
+    "--transport",
+    type=click.Choice(MCP_TRANSPORTS),
+    help="MCP transport (env: MCP_TRANSPORT, default stdio)",
+)
+@click.option(
+    "--http-host",
+    help="Host the streamable-http transport listens on (env: MCP_HTTP_HOST, default 127.0.0.1)",
+)
+@click.option(
+    "--http-port",
+    type=int,
+    help="Port the streamable-http transport listens on (env: MCP_HTTP_PORT, default 8000)",
+)
 # Entra ID Authentication Options
 @click.option(
     "--entraid-auth-flow",
@@ -99,6 +143,9 @@ def cli(
     ssl_cert_reqs,
     ssl_ca_certs,
     cluster_mode,
+    transport,
+    http_host,
+    http_port,
     entraid_auth_flow,
     entraid_client_id,
     entraid_client_secret,
@@ -154,6 +201,20 @@ def cli(
             config["ssl_ca_certs"] = ssl_ca_certs
 
         set_redis_config_from_cli(config)
+
+    # Handle MCP transport configuration
+    # Only forward options that were actually given, so that MCP_* env values
+    # are not overridden by CLI defaults.
+    mcp_config = {}
+    if transport:
+        mcp_config["transport"] = transport
+    if http_host:
+        mcp_config["http_host"] = http_host
+    if http_port is not None:
+        mcp_config["http_port"] = http_port
+
+    if mcp_config:
+        set_mcp_config_from_cli(mcp_config)
 
     # Handle Entra ID authentication configuration
     entraid_config = {}

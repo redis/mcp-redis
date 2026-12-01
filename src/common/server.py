@@ -7,6 +7,9 @@ from mcp.server.fastmcp import FastMCP
 
 ALLOWED_TOOLS_ENV_VAR = "MCP_REDIS_ALLOWED_TOOLS"
 
+# Hosts for which FastMCP turns its Host header check on by default
+LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
+
 
 def load_tools():
     import src.tools as tools_pkg
@@ -79,6 +82,26 @@ def apply_tool_allowlist(server: FastMCP, allowed_tools: Optional[str]) -> None:
 
     for name in select_disallowed_tools(allowed, registered):
         server.remove_tool(name)
+
+
+def configure_http_transport(server: FastMCP, host: str, port: int) -> None:
+    """Set the address the streamable-http transport listens on.
+
+    FastMCP reads the address from its settings when the transport starts, so
+    it can be set after the server object is created, which here happens at
+    import time, before the command line is parsed.
+
+    FastMCP also decides at creation time whether to check the Host header of
+    incoming requests (DNS rebinding protection): it does for a loopback host,
+    accepting only loopback names, and does not for any other host. This
+    server is created with the loopback default, so that check has to be
+    dropped when another host is configured, or every request addressed to it
+    would be refused with 421.
+    """
+    server.settings.host = host
+    server.settings.port = port
+    if host not in LOOPBACK_HOSTS:
+        server.settings.transport_security = None
 
 
 # Initialize FastMCP server

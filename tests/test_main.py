@@ -38,6 +38,76 @@ class TestRedisMCPServer:
         server.run()
         mock_mcp_run.assert_called_once()
 
+    @patch("src.main.configure_http_transport")
+    @patch("src.main.mcp.run")
+    def test_run_defaults_to_stdio(self, mock_mcp_run, mock_configure_http):
+        """Without any transport configuration the server runs over stdio."""
+        server = RedisMCPServer()
+        server.run()
+
+        mock_mcp_run.assert_called_once_with(transport="stdio")
+        mock_configure_http.assert_not_called()
+
+    @patch("src.main.configure_http_transport")
+    @patch("src.main.mcp.run")
+    def test_run_streamable_http_binds_configured_address(
+        self, mock_mcp_run, mock_configure_http
+    ):
+        """The configured host and port are applied before the transport starts."""
+        from src.main import mcp
+
+        with patch.dict(
+            "src.main.MCP_CFG",
+            {"transport": "streamable-http", "http_host": "0.0.0.0", "http_port": 9000},
+        ):
+            RedisMCPServer().run()
+
+        mock_configure_http.assert_called_once_with(mcp, "0.0.0.0", 9000)
+        mock_mcp_run.assert_called_once_with(transport="streamable-http")
+
+    @patch("src.main.configure_http_transport")
+    @patch("src.main.mcp.run")
+    def test_run_warns_when_http_is_not_bound_to_loopback(
+        self, mock_mcp_run, mock_configure_http, caplog
+    ):
+        """HTTP has no client authentication, so exposing it must be visible."""
+        with patch.dict(
+            "src.main.MCP_CFG",
+            {"transport": "streamable-http", "http_host": "0.0.0.0", "http_port": 9000},
+        ):
+            with caplog.at_level(logging.WARNING):
+                RedisMCPServer().run()
+
+        assert "does not authenticate clients" in caplog.text
+
+    @patch("src.main.configure_http_transport")
+    @patch("src.main.mcp.run")
+    def test_run_does_not_warn_on_loopback(
+        self, mock_mcp_run, mock_configure_http, caplog
+    ):
+        with patch.dict(
+            "src.main.MCP_CFG",
+            {
+                "transport": "streamable-http",
+                "http_host": "127.0.0.1",
+                "http_port": 8000,
+            },
+        ):
+            with caplog.at_level(logging.WARNING):
+                RedisMCPServer().run()
+
+        assert "does not authenticate clients" not in caplog.text
+
+    @patch("src.main.mcp.run")
+    def test_run_rejects_unknown_transport(self, mock_mcp_run):
+        """An unsupported MCP_TRANSPORT value stops the start instead of
+        silently falling back to another transport."""
+        with patch.dict("src.main.MCP_CFG", {"transport": "sse"}):
+            with pytest.raises(ValueError, match="Unsupported MCP transport: 'sse'"):
+                RedisMCPServer().run()
+
+        mock_mcp_run.assert_not_called()
+
     @patch("src.main.mcp.run")
     def test_run_propagates_exceptions(self, mock_mcp_run):
         """Test that exceptions from mcp.run() are propagated."""
@@ -317,3 +387,56 @@ class TestCLIDefaultsDoNotOverrideEntraIDEnv:
         assert result.exit_code == 0
         for key, value in env_values.items():
             assert cfg.ENTRAID_CFG[key] == value
+
+
+class TestCLITransportOptions:
+    """--transport, --http-host and --http-port select how the server is reached."""
+
+    def setup_method(self):
+        self.runner = CliRunner()
+
+    @patch("src.main.set_mcp_config_from_cli")
+    @patch("src.main.RedisMCPServer")
+    def test_transport_options_are_forwarded(self, mock_server_class, mock_set_config):
+        result = self.runner.invoke(
+            cli,
+            [
+                "--transport",
+                "streamable-http",
+                "--http-host",
+                "0.0.0.0",
+                "--http-port",
+                "9000",
+            ],
+        )
+
+        assert result.exit_code == 0
+        mock_set_config.assert_called_once_with(
+            {"transport": "streamable-http", "http_host": "0.0.0.0", "http_port": 9000}
+        )
+        mock_server_class.return_value.run.assert_called_once()
+
+    @patch("src.main.set_mcp_config_from_cli")
+    @patch("src.main.RedisMCPServer")
+    def test_unset_options_are_not_forwarded(self, mock_server_class, mock_set_config):
+        """Unset options must not override MCP_* env config."""
+        result = self.runner.invoke(cli, [])
+
+        assert result.exit_code == 0
+        mock_set_config.assert_not_called()
+
+    @patch("src.main.RedisMCPServer")
+    def test_unknown_transport_is_rejected(self, mock_server_class):
+        result = self.runner.invoke(cli, ["--transport", "sse"])
+
+        assert result.exit_code != 0
+        assert "Invalid value for '--transport'" in result.output
+        mock_server_class.assert_not_called()
+
+    def test_help_lists_transport_options(self):
+        result = self.runner.invoke(cli, ["--help"])
+
+        assert result.exit_code == 0
+        assert "--transport" in result.output
+        assert "--http-host" in result.output
+        assert "--http-port" in result.output

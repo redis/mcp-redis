@@ -5,6 +5,7 @@ These tests actually start the MCP server process and verify it can handle real 
 """
 
 import json
+import socket
 import subprocess
 import sys
 import time
@@ -39,6 +40,71 @@ def _create_server_process(project_root):
         errors="replace",  # Replace invalid characters instead of failing
         env={"REDIS_HOST": "localhost", "REDIS_PORT": "6379", **dict(os.environ)},
     )
+
+
+def _free_port():
+    """Ask the OS for a port nothing is listening on."""
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+@pytest.mark.integration
+class TestStreamableHTTPIntegration:
+    """Start the actual server over streamable HTTP and talk to it as a client."""
+
+    @pytest.fixture
+    def http_server(self):
+        project_root = Path(__file__).parent.parent
+        port = _free_port()
+        process = subprocess.Popen(
+            [sys.executable, "-m", "src.main"],
+            cwd=project_root,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env={
+                **dict(os.environ),
+                "MCP_TRANSPORT": "streamable-http",
+                "MCP_HTTP_HOST": "127.0.0.1",
+                "MCP_HTTP_PORT": str(port),
+            },
+        )
+
+        # Wait until the port accepts connections
+        deadline = time.time() + 30
+        while time.time() < deadline:
+            assert process.poll() is None, "Server process exited during startup"
+            try:
+                socket.create_connection(("127.0.0.1", port), timeout=0.5).close()
+                break
+            except OSError:
+                time.sleep(0.2)
+        else:
+            process.kill()
+            pytest.fail("Server did not start listening in time")
+
+        yield f"http://127.0.0.1:{port}/mcp"
+
+        process.terminate()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+
+    async def test_client_can_initialize_and_list_tools(self, http_server):
+        from mcp import ClientSession
+        from mcp.client.streamable_http import streamablehttp_client
+
+        async with streamablehttp_client(http_server) as (read, write, _):
+            async with ClientSession(read, write) as session:
+                result = await session.initialize()
+                tools = await session.list_tools()
+
+        assert result.serverInfo.name == "Redis MCP Server"
+        tool_names = {tool.name for tool in tools.tools}
+        assert {"get", "set", "delete", "scan_keys"} <= tool_names
 
 
 @pytest.mark.integration
