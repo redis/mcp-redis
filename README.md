@@ -302,7 +302,8 @@ Configure the user via command line arguments or environment variables.
 Redis ACL restricts what the server may *execute*. It does not change which tools
 the server *offers* — a rejected command still comes back as a tool error after the
 agent has already decided to call it. To control the offered tools, see
-[Restricting the exposed tools](#restricting-the-exposed-tools).
+[Restricting the exposed tools](#restricting-the-exposed-tools), which also has
+an example of a user that can update hashes but not delete from them.
 
 ### Restricting the exposed tools
 
@@ -339,6 +340,28 @@ In your MCP client configuration:
   }
 }
 ```
+
+The allowlist controls which tools are offered. It is not a data-protection
+boundary: a guarantee such as "existing hash fields can never be removed" can be
+broken by several tools (`delete`, `rename`, `expire`, `set`, or `hset` with
+`expire_seconds`), and the allowlist cannot switch off a tool parameter. Enforce
+such guarantees with a [Redis ACL](#redis-acl) user, and use the allowlist
+alongside it so the agent is only offered tools that can succeed.
+
+For example, a user that can read and update hashes under `obj:*` but cannot
+remove fields or keys:
+
+```
+127.0.0.1:6379> ACL SETUSER agent on >mypassword ~obj:* +hset +hget +hgetall +hexists +type +ttl +scan
+```
+
+```sh
+MCP_REDIS_ALLOWED_TOOLS="hset,hget,hgetall,hexists,type,scan_keys,scan_all_keys" \
+  redis-mcp-server --url redis://agent:mypassword@localhost:6379/0
+```
+
+`+type`, `+ttl` and `+scan` are only needed for the `type`, `scan_keys` and
+`scan_all_keys` tools.
 
 ### Configuration via command line arguments
 
