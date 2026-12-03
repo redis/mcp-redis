@@ -2,7 +2,7 @@ import json
 from typing import List, Optional, Union, Dict, Any
 
 import numpy as np
-from redis.commands.search.field import VectorField
+from redis.commands.search.field import NumericField, TagField, TextField, VectorField
 from redis.commands.search.index_definition import IndexDefinition
 from redis.commands.search.query import Query
 from redis.exceptions import RedisError
@@ -69,6 +69,9 @@ async def create_vector_index_hash(
     vector_field: str = "vector",
     dim: int = 1536,
     distance_metric: str = "COSINE",
+    text_fields: Optional[List[str]] = None,
+    tag_fields: Optional[List[str]] = None,
+    numeric_fields: Optional[List[str]] = None,
 ) -> str:
     """
     Create a Redis 8 vector similarity index using HNSW on a Redis hash.
@@ -82,6 +85,9 @@ async def create_vector_index_hash(
         vector_field: The name of the vector field to be indexed for similarity search. Unless specifically required, use the default field name
         dim: The dimensionality of the vectors stored under the vector_field.
         distance_metric: The distance function to use (e.g., 'COSINE', 'L2', 'IP').
+        text_fields: Optional hash fields to index for full-text search.
+        tag_fields: Optional hash fields to index for exact-match filtering.
+        numeric_fields: Optional hash fields to index for numeric-range filtering.
 
     Returns:
         A string indicating whether the index was created successfully or an error message.
@@ -90,13 +96,18 @@ async def create_vector_index_hash(
         r = RedisConnectionManager.get_connection()
 
         index_def = IndexDefinition(prefix=[prefix])
-        schema = VectorField(
-            vector_field,
-            "HNSW",
-            {"TYPE": "FLOAT32", "DIM": dim, "DISTANCE_METRIC": distance_metric},
-        )
+        schema = [
+            *(TextField(field) for field in text_fields or []),
+            *(TagField(field) for field in tag_fields or []),
+            *(NumericField(field) for field in numeric_fields or []),
+            VectorField(
+                vector_field,
+                "HNSW",
+                {"TYPE": "FLOAT32", "DIM": dim, "DISTANCE_METRIC": distance_metric},
+            ),
+        ]
 
-        r.ft(index_name).create_index([schema], definition=index_def)
+        r.ft(index_name).create_index(schema, definition=index_def)
         return f"Index '{index_name}' created successfully."
     except RedisError as e:
         return f"Error creating index '{index_name}': {str(e)}"

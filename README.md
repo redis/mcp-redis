@@ -83,6 +83,14 @@ Additional tools.
 - `query engine` tools to manage vector indexes and perform vector search
 - `server management` tool to retrieve information about the database
 
+For a document knowledge base, create a vector index with metadata fields that
+match the hashes written by your indexer. `create_vector_index_hash` accepts
+`text_fields`, `tag_fields`, and `numeric_fields` in addition to the vector
+settings. For example, index chunk text for full-text search, source paths for
+exact-match filters, and modification timestamps for numeric ranges. Then use
+`hybrid_search` with `return_fields` such as `content` and `source_path` to
+retrieve matching chunks and their sources.
+
 ## Installation
 
 The Redis MCP Server is available as a PyPI package and as direct installation from the GitHub repository.

@@ -6,7 +6,7 @@ import json
 from unittest.mock import Mock, patch
 
 import pytest
-from redis.commands.search.field import VectorField
+from redis.commands.search.field import NumericField, TagField, TextField, VectorField
 from redis.commands.search.index_definition import IndexDefinition
 from redis.commands.search.query import Query
 from redis.exceptions import RedisError
@@ -107,6 +107,33 @@ class TestRedisQueryEngineOperations:
 
         assert fields[0].name == "embedding"
         assert "Index 'custom_index' created successfully." in result
+
+    @pytest.mark.asyncio
+    async def test_create_vector_index_hash_metadata_fields(
+        self, mock_redis_connection_manager
+    ):
+        """Create a vector index with searchable and filterable metadata."""
+        mock_redis = mock_redis_connection_manager
+        mock_ft = Mock()
+        mock_redis.ft.return_value = mock_ft
+        mock_ft.create_index.return_value = "OK"
+
+        result = await create_vector_index_hash(
+            text_fields=["content"],
+            tag_fields=["source_path"],
+            numeric_fields=["modified_at"],
+        )
+
+        fields = mock_ft.create_index.call_args[0][0]
+        assert isinstance(fields[0], TextField)
+        assert fields[0].name == "content"
+        assert isinstance(fields[1], TagField)
+        assert fields[1].name == "source_path"
+        assert isinstance(fields[2], NumericField)
+        assert fields[2].name == "modified_at"
+        assert isinstance(fields[3], VectorField)
+        assert fields[3].name == "vector"
+        assert "Index 'vector_index' created successfully." in result
 
     @pytest.mark.asyncio
     async def test_create_vector_index_hash_redis_error(
