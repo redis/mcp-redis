@@ -323,10 +323,40 @@ class TestSetMCPConfigFromCLI:
 
     def test_none_values_leave_config_untouched(self):
         cfg.set_mcp_config_from_cli(
-            {"transport": None, "http_host": None, "http_port": None}
+            {
+                "transport": None,
+                "http_host": None,
+                "http_port": None,
+                "http_auth_token": None,
+            }
         )
 
         assert cfg.MCP_CFG == self.original_config
+
+    def test_set_auth_token(self):
+        cfg.set_mcp_config_from_cli({"http_auth_token": "s3cret"})
+
+        assert cfg.MCP_CFG["http_auth_token"] == "s3cret"
+
+
+class TestParseHTTPAuthToken:
+    """Test cases for parse_http_auth_token function."""
+
+    def test_no_token_configured(self):
+        assert cfg.parse_http_auth_token(None) is None
+
+    def test_returns_configured_token(self):
+        assert cfg.parse_http_auth_token("s3cret") == "s3cret"
+
+    def test_surrounding_whitespace_is_dropped(self):
+        """A trailing newline is what reading the token from a file leaves."""
+        assert cfg.parse_http_auth_token(" s3cret\n") == "s3cret"
+
+    @pytest.mark.parametrize("blank", ["", " ", "\n"])
+    def test_blank_token_is_rejected(self, blank):
+        """A blank token is an unset variable, and must not read as "no token"."""
+        with pytest.raises(ValueError, match="MCP_HTTP_AUTH_TOKEN is set but empty"):
+            cfg.parse_http_auth_token(blank)
 
 
 @patch.dict(os.environ, {}, clear=True)
@@ -347,6 +377,7 @@ class TestMCPConfigDefaults:
         assert config["transport"] == "stdio"
         assert config["http_host"] == "127.0.0.1"
         assert config["http_port"] == 8000
+        assert config["http_auth_token"] is None
 
     @patch.dict(
         os.environ,
@@ -354,6 +385,7 @@ class TestMCPConfigDefaults:
             "MCP_TRANSPORT": "streamable-http",
             "MCP_HTTP_HOST": "0.0.0.0",
             "MCP_HTTP_PORT": "9000",
+            "MCP_HTTP_AUTH_TOKEN": "s3cret",
         },
     )
     @patch("src.common.config.load_dotenv")
@@ -369,3 +401,4 @@ class TestMCPConfigDefaults:
         assert config["transport"] == "streamable-http"
         assert config["http_host"] == "0.0.0.0"
         assert config["http_port"] == 9000
+        assert config["http_auth_token"] == "s3cret"

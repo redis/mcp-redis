@@ -6,12 +6,18 @@ import click
 from src.common.config import (
     MCP_CFG,
     MCP_TRANSPORTS,
+    parse_http_auth_token,
     parse_redis_uri,
     set_redis_config_from_cli,
     set_entraid_config_from_cli,
     set_mcp_config_from_cli,
 )
-from src.common.server import LOOPBACK_HOSTS, configure_http_transport, mcp
+from src.common.server import (
+    LOOPBACK_HOSTS,
+    configure_http_auth,
+    configure_http_transport,
+    mcp,
+)
 from src.common.logging_utils import configure_logging
 
 
@@ -32,22 +38,25 @@ class RedisMCPServer:
 
         if transport == "streamable-http":
             host, port = MCP_CFG["http_host"], MCP_CFG["http_port"]
+            token = parse_http_auth_token(MCP_CFG["http_auth_token"])
+            if token is None and host not in LOOPBACK_HOSTS:
+                raise ValueError(
+                    f"Refusing to serve MCP over HTTP on {host} without a token: "
+                    "anyone who can reach it could call the exposed tools. "
+                    "Set MCP_HTTP_AUTH_TOKEN (or --http-auth-token) to the token "
+                    "clients must send, or listen on a loopback address."
+                )
+
             configure_http_transport(mcp, host, port)
+            if token is not None:
+                configure_http_auth(mcp, token)
             self._logger.info(
-                "Serving MCP over streamable HTTP at http://%s:%s%s",
+                "Serving MCP over streamable HTTP at http://%s:%s%s (%s)",
                 host,
                 port,
                 mcp.settings.streamable_http_path,
+                "bearer token required" if token is not None else "no token required",
             )
-            if host not in LOOPBACK_HOSTS:
-                self._logger.warning(
-                    "The streamable-http transport does not authenticate clients: "
-                    "anyone who can reach %s:%s can call the exposed tools. "
-                    "Restrict network access to it or put it behind an "
-                    "authenticating proxy.",
-                    host,
-                    port,
-                )
 
         mcp.run(transport=transport)
 
@@ -86,6 +95,10 @@ class RedisMCPServer:
     "--http-port",
     type=int,
     help="Port the streamable-http transport listens on (env: MCP_HTTP_PORT, default 8000)",
+)
+@click.option(
+    "--http-auth-token",
+    help="Bearer token clients of the streamable-http transport must send, required unless --http-host is a loopback address (env: MCP_HTTP_AUTH_TOKEN)",
 )
 # Entra ID Authentication Options
 @click.option(
@@ -146,6 +159,7 @@ def cli(
     transport,
     http_host,
     http_port,
+    http_auth_token,
     entraid_auth_flow,
     entraid_client_id,
     entraid_client_secret,
@@ -212,6 +226,8 @@ def cli(
         mcp_config["http_host"] = http_host
     if http_port is not None:
         mcp_config["http_port"] = http_port
+    if http_auth_token is not None:
+        mcp_config["http_auth_token"] = http_auth_token
 
     if mcp_config:
         set_mcp_config_from_cli(mcp_config)

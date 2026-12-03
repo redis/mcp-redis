@@ -1,5 +1,6 @@
 import os
 import urllib.parse
+from typing import Optional
 
 from dotenv import load_dotenv
 
@@ -84,6 +85,8 @@ MCP_CFG = {
     # Only used by the streamable-http transport
     "http_host": os.getenv("MCP_HTTP_HOST", "127.0.0.1"),
     "http_port": int(os.getenv("MCP_HTTP_PORT", 8000)),
+    # Bearer token clients must send, required unless bound to loopback
+    "http_auth_token": os.getenv("MCP_HTTP_AUTH_TOKEN"),
 }
 
 # ConvAI API configuration
@@ -179,6 +182,28 @@ def set_mcp_config_from_cli(config: dict):
     for key, value in config.items():
         if value is not None:
             MCP_CFG[key] = int(value) if key == "http_port" else str(value)
+
+
+def parse_http_auth_token(token: Optional[str]) -> Optional[str]:
+    """Return the token clients must send on the streamable-http transport.
+
+    Returns None when no token is configured.
+
+    Raises:
+        ValueError: if a token is configured but blank. That is what an unset
+            shell variable expands to, and reading it as "no token" would
+            start a server that was meant to check one without it.
+    """
+    if token is None:
+        return None
+
+    token = token.strip()
+    if not token:
+        raise ValueError(
+            "MCP_HTTP_AUTH_TOKEN is set but empty. "
+            "Set it to the token clients must send, or unset it."
+        )
+    return token
 
 
 def set_entraid_config_from_cli(config: dict):

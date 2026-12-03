@@ -53,8 +53,10 @@ def _free_port():
 class TestStreamableHTTPIntegration:
     """Start the actual server over streamable HTTP and talk to it as a client."""
 
-    @pytest.fixture
-    def http_server(self):
+    @staticmethod
+    def _start(env):
+        """Start the server with `env` and wait for it to listen. Returns the
+        process and the URL of its MCP endpoint."""
         project_root = Path(__file__).parent.parent
         port = _free_port()
         process = subprocess.Popen(
@@ -68,6 +70,7 @@ class TestStreamableHTTPIntegration:
                 "MCP_TRANSPORT": "streamable-http",
                 "MCP_HTTP_HOST": "127.0.0.1",
                 "MCP_HTTP_PORT": str(port),
+                **env,
             },
         )
 
@@ -84,14 +87,31 @@ class TestStreamableHTTPIntegration:
             process.kill()
             pytest.fail("Server did not start listening in time")
 
-        yield f"http://127.0.0.1:{port}/mcp"
+        return process, f"http://127.0.0.1:{port}/mcp"
 
+    @staticmethod
+    def _stop(process):
         process.terminate()
         try:
             process.wait(timeout=5)
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait()
+
+    @pytest.fixture
+    def http_server(self):
+        process, url = self._start({})
+        yield url
+        self._stop(process)
+
+    @pytest.fixture
+    def http_server_with_token(self):
+        # Listening on every address is the case a token is required for
+        process, url = self._start(
+            {"MCP_HTTP_HOST": "0.0.0.0", "MCP_HTTP_AUTH_TOKEN": "s3cret"}
+        )
+        yield url
+        self._stop(process)
 
     async def test_client_can_initialize_and_list_tools(self, http_server):
         from mcp import ClientSession
@@ -105,6 +125,62 @@ class TestStreamableHTTPIntegration:
         assert result.serverInfo.name == "Redis MCP Server"
         tool_names = {tool.name for tool in tools.tools}
         assert {"get", "set", "delete", "scan_keys"} <= tool_names
+
+    async def test_client_with_the_token_can_list_tools(self, http_server_with_token):
+        from mcp import ClientSession
+        from mcp.client.streamable_http import streamablehttp_client
+
+        async with streamablehttp_client(
+            http_server_with_token, headers={"Authorization": "Bearer s3cret"}
+        ) as (read, write, _):
+            async with ClientSession(read, write) as session:
+                await session.initialize()
+                tools = await session.list_tools()
+
+        assert "get" in {tool.name for tool in tools.tools}
+
+    @pytest.mark.parametrize("headers", [{}, {"Authorization": "Bearer wrong"}])
+    def test_request_without_the_token_is_refused(
+        self, http_server_with_token, headers
+    ):
+        import httpx
+
+        response = httpx.post(
+            http_server_with_token,
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+            headers={
+                "Accept": "application/json, text/event-stream",
+                "Content-Type": "application/json",
+                **headers,
+            },
+        )
+
+        assert response.status_code == 401
+
+    def test_does_not_start_on_other_host_without_token(self):
+        """Listening beyond loopback with no token would leave the tools open
+        to anyone who can reach the address, so the server exits instead."""
+        project_root = Path(__file__).parent.parent
+        env = {
+            **dict(os.environ),
+            "MCP_TRANSPORT": "streamable-http",
+            "MCP_HTTP_HOST": "0.0.0.0",
+            "MCP_HTTP_PORT": str(_free_port()),
+        }
+        env.pop("MCP_HTTP_AUTH_TOKEN", None)
+
+        result = subprocess.run(
+            [sys.executable, "-m", "src.main"],
+            cwd=project_root,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            env=env,
+        )
+
+        assert result.returncode != 0
+        assert "without a token" in result.stderr
 
 
 @pytest.mark.integration

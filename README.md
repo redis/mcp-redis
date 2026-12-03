@@ -302,32 +302,40 @@ uvx --from redis-mcp-server@latest redis-mcp-server \
   --transport streamable-http
 ```
 
-The server then listens on `http://127.0.0.1:8000/mcp`. Use `--http-host` and `--http-port` (or `MCP_HTTP_HOST` and `MCP_HTTP_PORT`) to change the address, for example `--http-host 0.0.0.0` to accept connections from other machines or from outside a container:
+The server then listens on `http://127.0.0.1:8000/mcp`. Use `--http-host` and `--http-port` (or `MCP_HTTP_HOST` and `MCP_HTTP_PORT`) to change the address, for example `--http-host 0.0.0.0` to accept connections from other machines or from outside a container.
+
+Anyone who can reach the server can call every exposed tool with the Redis credentials it was started with, so on any address other than a loopback one (`127.0.0.1`, `localhost` or `::1`) clients have to send a token, and the server does not start without one. Set it with `MCP_HTTP_AUTH_TOKEN` (or `--http-auth-token`), for example to the output of `openssl rand -hex 32`:
 
 ```sh
 docker run --rm -p 8000:8000 \
   -e MCP_TRANSPORT=streamable-http \
   -e MCP_HTTP_HOST=0.0.0.0 \
+  -e MCP_HTTP_AUTH_TOKEN=<token> \
   -e REDIS_HOST=<redis_hostname> \
   -e REDIS_PWD=<redis_password> \
   mcp-redis
 ```
 
-A client configuration then points at the URL instead of a command, for example in VS Code:
+A client configuration then points at the URL instead of a command and sends the token as a bearer token, for example in VS Code:
 
 ```json
 {
   "servers": {
     "redis": {
       "type": "http",
-      "url": "http://localhost:8000/mcp"
+      "url": "http://localhost:8000/mcp",
+      "headers": {
+        "Authorization": "Bearer <token>"
+      }
     }
   }
 }
 ```
 
+Requests without the token are answered with `401`. On a loopback address the token is optional, and checked when set.
+
 > [!WARNING]
-> The `streamable-http` transport does not authenticate clients. Anyone who can reach the address can call every exposed tool with the Redis credentials the server was started with. Keep it bound to `127.0.0.1`, or restrict network access to it and put it behind a proxy or gateway that authenticates callers. Consider [restricting the exposed tools](#restricting-the-exposed-tools) and a [Redis ACL](#redis-acl) user with only the permissions the tools need.
+> The token is one secret shared by every client: it does not tell callers apart, and the server speaks plain HTTP, so the token crosses the network unencrypted. Where the network between clients and the server is not trusted, put the server behind a proxy or gateway that terminates TLS. Consider [restricting the exposed tools](#restricting-the-exposed-tools) and a [Redis ACL](#redis-acl) user with only the permissions the tools need.
 
 While bound to a loopback address (`127.0.0.1`, `localhost` or `::1`), the server only accepts requests whose `Host` header names a loopback address, which protects a locally running server from DNS rebinding. Bound to any other address it accepts requests under whatever name it is reached by.
 
@@ -422,6 +430,7 @@ uvx --from redis-mcp-server@latest redis-mcp-server --help
 - `--transport` - MCP transport, `stdio` or `streamable-http` (default: stdio)
 - `--http-host` - Host the `streamable-http` transport listens on (default: 127.0.0.1)
 - `--http-port` - Port the `streamable-http` transport listens on (default: 8000)
+- `--http-auth-token` - Bearer token clients of the `streamable-http` transport must send, required unless `--http-host` is a loopback address
 
 ### Configuration via Environment Variables
 
@@ -445,6 +454,7 @@ If desired, you can use environment variables. Defaults are provided for all var
 | `MCP_TRANSPORT`      | MCP transport, `stdio` or `streamable-http` ([details](#transports)) | `"stdio"`     |
 | `MCP_HTTP_HOST`      | Host the `streamable-http` transport listens on           | `"127.0.0.1"` |
 | `MCP_HTTP_PORT`      | Port the `streamable-http` transport listens on           | `8000`        |
+| `MCP_HTTP_AUTH_TOKEN` | Bearer token clients of the `streamable-http` transport must send, required unless `MCP_HTTP_HOST` is a loopback address | None |
 
 
 ### EntraID Authentication for Azure Managed Redis
