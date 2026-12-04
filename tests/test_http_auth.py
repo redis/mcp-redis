@@ -14,12 +14,14 @@ import aiohttp
 import httpx
 import jwt
 import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestServer
 from cryptography.hazmat.primitives.asymmetric import rsa
 from jwt.algorithms import RSAAlgorithm
 from jwt.exceptions import PyJWKClientConnectionError
 from mcp.server.fastmcp import FastMCP
 
-from src.common.http_auth import JWTTokenVerifier, token_scopes
+from src.common.http_auth import JWTTokenVerifier, _fetch_json, token_scopes
 from src.common.server import configure_http_jwt_auth
 
 ISSUER = "https://issuer.example.com"
@@ -235,6 +237,40 @@ class TestKeyDiscovery:
         with patch(FETCH_DISCOVERY, fetch):
             assert await verifier.verify_token(make_token(signing_key)) is None
             assert await verifier.verify_token(make_token(signing_key)) is not None
+
+
+class TestFetchDiscoveryDocument:
+    """The HTTP fetch itself, against a local server."""
+
+    @pytest.fixture
+    async def issuer_server(self):
+        metadata = {"issuer": ISSUER, "jwks_uri": JWKS_URL}
+
+        async def document(request):
+            return web.json_response(metadata)
+
+        async def moved(request):
+            raise web.HTTPFound("/document")
+
+        app = web.Application()
+        app.router.add_get("/document", document)
+        app.router.add_get("/moved", moved)
+        async with TestServer(app) as server:
+            yield server
+
+    async def test_returns_the_document(self, issuer_server):
+        document = await _fetch_json(str(issuer_server.make_url("/document")))
+
+        assert document == {"issuer": ISSUER, "jwks_uri": JWKS_URL}
+
+    async def test_error_status_raises(self, issuer_server):
+        with pytest.raises(aiohttp.ClientResponseError):
+            await _fetch_json(str(issuer_server.make_url("/missing")))
+
+    async def test_redirect_is_not_followed(self, issuer_server):
+        # The redirect's own body is read, and it is not a JSON document
+        with pytest.raises(ValueError):
+            await _fetch_json(str(issuer_server.make_url("/moved")))
 
 
 def _auth_config(**overrides):
