@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 import pytest
 
+from src.common import config as cfg
 from src.common.config import REDIS_CFG, parse_redis_uri, set_redis_config_from_cli
 
 
@@ -294,3 +295,110 @@ class TestRedisConfigDefaults:
         assert config["port"] == 6380
         assert config["ssl"] is True
         assert config["cluster_mode"] is True
+
+
+class TestSetMCPConfigFromCLI:
+    """Test cases for set_mcp_config_from_cli function."""
+
+    def setup_method(self):
+        self.original_config = cfg.MCP_CFG.copy()
+
+    def teardown_method(self):
+        cfg.MCP_CFG.clear()
+        cfg.MCP_CFG.update(self.original_config)
+
+    def test_set_transport_host_and_port(self):
+        cfg.set_mcp_config_from_cli(
+            {"transport": "streamable-http", "http_host": "0.0.0.0", "http_port": 9000}
+        )
+
+        assert cfg.MCP_CFG["transport"] == "streamable-http"
+        assert cfg.MCP_CFG["http_host"] == "0.0.0.0"
+        assert cfg.MCP_CFG["http_port"] == 9000
+
+    def test_port_is_kept_as_integer(self):
+        cfg.set_mcp_config_from_cli({"http_port": "9000"})
+
+        assert cfg.MCP_CFG["http_port"] == 9000
+
+    def test_none_values_leave_config_untouched(self):
+        cfg.set_mcp_config_from_cli(
+            {
+                "transport": None,
+                "http_host": None,
+                "http_port": None,
+                "http_auth_token": None,
+            }
+        )
+
+        assert cfg.MCP_CFG == self.original_config
+
+    def test_set_auth_token(self):
+        cfg.set_mcp_config_from_cli({"http_auth_token": "s3cret"})
+
+        assert cfg.MCP_CFG["http_auth_token"] == "s3cret"
+
+
+class TestParseHTTPAuthToken:
+    """Test cases for parse_http_auth_token function."""
+
+    def test_no_token_configured(self):
+        assert cfg.parse_http_auth_token(None) is None
+
+    def test_returns_configured_token(self):
+        assert cfg.parse_http_auth_token("s3cret") == "s3cret"
+
+    def test_surrounding_whitespace_is_dropped(self):
+        """A trailing newline is what reading the token from a file leaves."""
+        assert cfg.parse_http_auth_token(" s3cret\n") == "s3cret"
+
+    @pytest.mark.parametrize("blank", ["", " ", "\n"])
+    def test_blank_token_is_rejected(self, blank):
+        """A blank token is an unset variable, and must not read as "no token"."""
+        with pytest.raises(ValueError, match="MCP_HTTP_AUTH_TOKEN is set but empty"):
+            cfg.parse_http_auth_token(blank)
+
+
+@patch.dict(os.environ, {}, clear=True)
+class TestMCPConfigDefaults:
+    """Test cases for MCP_CFG default values."""
+
+    @patch("src.common.config.load_dotenv")
+    def test_default_config_values(self, mock_load_dotenv):
+        """stdio stays the default transport, and HTTP binds to loopback."""
+        import importlib
+
+        import src.common.config
+
+        importlib.reload(src.common.config)
+
+        config = src.common.config.MCP_CFG
+
+        assert config["transport"] == "stdio"
+        assert config["http_host"] == "127.0.0.1"
+        assert config["http_port"] == 8000
+        assert config["http_auth_token"] is None
+
+    @patch.dict(
+        os.environ,
+        {
+            "MCP_TRANSPORT": "streamable-http",
+            "MCP_HTTP_HOST": "0.0.0.0",
+            "MCP_HTTP_PORT": "9000",
+            "MCP_HTTP_AUTH_TOKEN": "s3cret",
+        },
+    )
+    @patch("src.common.config.load_dotenv")
+    def test_config_from_environment(self, mock_load_dotenv):
+        import importlib
+
+        import src.common.config
+
+        importlib.reload(src.common.config)
+
+        config = src.common.config.MCP_CFG
+
+        assert config["transport"] == "streamable-http"
+        assert config["http_host"] == "0.0.0.0"
+        assert config["http_port"] == 9000
+        assert config["http_auth_token"] == "s3cret"

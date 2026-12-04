@@ -3,9 +3,15 @@ import os
 import pkgutil
 from typing import Iterable, List, Optional
 
+from mcp.server.auth.settings import AuthSettings
 from mcp.server.fastmcp import FastMCP
 
+from src.common.http_auth import SharedTokenVerifier
+
 ALLOWED_TOOLS_ENV_VAR = "MCP_REDIS_ALLOWED_TOOLS"
+
+# Hosts for which FastMCP turns its Host header check on by default
+LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
 
 
 def load_tools():
@@ -79,6 +85,49 @@ def apply_tool_allowlist(server: FastMCP, allowed_tools: Optional[str]) -> None:
 
     for name in select_disallowed_tools(allowed, registered):
         server.remove_tool(name)
+
+
+def configure_http_transport(server: FastMCP, host: str, port: int) -> None:
+    """Set the address the streamable-http transport listens on.
+
+    FastMCP reads the address from its settings when the transport starts, so
+    it can be set after the server object is created, which here happens at
+    import time, before the command line is parsed.
+
+    FastMCP also decides at creation time whether to check the Host header of
+    incoming requests (DNS rebinding protection): it does for a loopback host,
+    accepting only loopback names, and does not for any other host. This
+    server is created with the loopback default, so that check has to be
+    dropped when another host is configured, or every request addressed to it
+    would be refused with 421.
+    """
+    server.settings.host = host
+    server.settings.port = port
+    if host not in LOOPBACK_HOSTS:
+        server.settings.transport_security = None
+
+
+def configure_http_auth(server: FastMCP, token: str) -> None:
+    """Require clients of the streamable-http transport to send `token`.
+
+    Call it after `configure_http_transport`. FastMCP takes its auth settings
+    and token verifier as constructor arguments but only reads them when the
+    transport starts, so, like the listen address, they are set here once the
+    configuration is known. The token verifier has no public setter.
+
+    FastMCP only checks tokens when it has auth settings, and those must name
+    the authorization server that issues the tokens. A shared token has none,
+    so the server names itself; nothing reads the value as long as no resource
+    server URL is set.
+    """
+    host = server.settings.host
+    if ":" in host:
+        host = f"[{host}]"
+    server.settings.auth = AuthSettings(
+        issuer_url=f"http://{host}:{server.settings.port}",
+        resource_server_url=None,
+    )
+    server._token_verifier = SharedTokenVerifier(token)
 
 
 # Initialize FastMCP server

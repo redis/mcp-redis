@@ -38,6 +38,166 @@ class TestRedisMCPServer:
         server.run()
         mock_mcp_run.assert_called_once()
 
+    @patch("src.main.configure_http_transport")
+    @patch("src.main.mcp.run")
+    def test_run_defaults_to_stdio(self, mock_mcp_run, mock_configure_http):
+        """Without any transport configuration the server runs over stdio."""
+        server = RedisMCPServer()
+        server.run()
+
+        mock_mcp_run.assert_called_once_with(transport="stdio")
+        mock_configure_http.assert_not_called()
+
+    @patch("src.main.configure_http_auth")
+    @patch("src.main.configure_http_transport")
+    @patch("src.main.mcp.run")
+    def test_run_streamable_http_binds_configured_address(
+        self, mock_mcp_run, mock_configure_http, mock_configure_auth
+    ):
+        """The configured host and port are applied before the transport starts."""
+        from src.main import mcp
+
+        with patch.dict(
+            "src.main.MCP_CFG",
+            {
+                "transport": "streamable-http",
+                "http_host": "127.0.0.1",
+                "http_port": 9000,
+                "http_auth_token": None,
+            },
+        ):
+            RedisMCPServer().run()
+
+        mock_configure_http.assert_called_once_with(mcp, "127.0.0.1", 9000)
+        mock_configure_auth.assert_not_called()
+        mock_mcp_run.assert_called_once_with(transport="streamable-http")
+
+    @pytest.mark.parametrize("host", ["0.0.0.0", "::", "10.0.0.5", "redis-mcp"])
+    @patch("src.main.configure_http_auth")
+    @patch("src.main.configure_http_transport")
+    @patch("src.main.mcp.run")
+    def test_run_refuses_other_host_without_token(
+        self, mock_mcp_run, mock_configure_http, mock_configure_auth, host
+    ):
+        """Without a token, anyone who can reach the address could call the
+        tools, so the server does not start there at all."""
+        with patch.dict(
+            "src.main.MCP_CFG",
+            {
+                "transport": "streamable-http",
+                "http_host": host,
+                "http_port": 9000,
+                "http_auth_token": None,
+            },
+        ):
+            with pytest.raises(ValueError, match="without a token"):
+                RedisMCPServer().run()
+
+        mock_configure_http.assert_not_called()
+        mock_mcp_run.assert_not_called()
+
+    @patch("src.main.configure_http_auth")
+    @patch("src.main.configure_http_transport")
+    @patch("src.main.mcp.run")
+    def test_run_other_host_with_token_requires_it(
+        self, mock_mcp_run, mock_configure_http, mock_configure_auth
+    ):
+        from src.main import mcp
+
+        with patch.dict(
+            "src.main.MCP_CFG",
+            {
+                "transport": "streamable-http",
+                "http_host": "0.0.0.0",
+                "http_port": 9000,
+                "http_auth_token": "s3cret",
+            },
+        ):
+            RedisMCPServer().run()
+
+        mock_configure_http.assert_called_once_with(mcp, "0.0.0.0", 9000)
+        mock_configure_auth.assert_called_once_with(mcp, "s3cret")
+        mock_mcp_run.assert_called_once_with(transport="streamable-http")
+
+    @patch("src.main.configure_http_auth")
+    @patch("src.main.configure_http_transport")
+    @patch("src.main.mcp.run")
+    def test_run_loopback_with_token_requires_it(
+        self, mock_mcp_run, mock_configure_http, mock_configure_auth
+    ):
+        """A token is optional on loopback, but checked when one is set."""
+        from src.main import mcp
+
+        with patch.dict(
+            "src.main.MCP_CFG",
+            {
+                "transport": "streamable-http",
+                "http_host": "127.0.0.1",
+                "http_port": 8000,
+                "http_auth_token": "s3cret",
+            },
+        ):
+            RedisMCPServer().run()
+
+        mock_configure_auth.assert_called_once_with(mcp, "s3cret")
+
+    @pytest.mark.parametrize("host", ["127.0.0.1", "0.0.0.0"])
+    @patch("src.main.configure_http_auth")
+    @patch("src.main.configure_http_transport")
+    @patch("src.main.mcp.run")
+    def test_run_refuses_blank_token(
+        self, mock_mcp_run, mock_configure_http, mock_configure_auth, host
+    ):
+        """A blank token is an unset variable, not a decision to run without one."""
+        with patch.dict(
+            "src.main.MCP_CFG",
+            {
+                "transport": "streamable-http",
+                "http_host": host,
+                "http_port": 8000,
+                "http_auth_token": " ",
+            },
+        ):
+            with pytest.raises(
+                ValueError, match="MCP_HTTP_AUTH_TOKEN is set but empty"
+            ):
+                RedisMCPServer().run()
+
+        mock_mcp_run.assert_not_called()
+
+    @patch("src.main.configure_http_auth")
+    @patch("src.main.configure_http_transport")
+    @patch("src.main.mcp.run")
+    def test_run_does_not_log_the_token(
+        self, mock_mcp_run, mock_configure_http, mock_configure_auth, caplog
+    ):
+        with patch.dict(
+            "src.main.MCP_CFG",
+            {
+                "transport": "streamable-http",
+                "http_host": "0.0.0.0",
+                "http_port": 9000,
+                "http_auth_token": "s3cret",
+            },
+        ):
+            # Creating the server configures logging, which resets the levels
+            server = RedisMCPServer()
+            with caplog.at_level(logging.DEBUG, logger="src.main"):
+                server.run()
+
+        assert "bearer token required" in caplog.text
+        assert "s3cret" not in caplog.text
+
+    @patch("src.main.mcp.run")
+    def test_run_rejects_unknown_transport(self, mock_mcp_run):
+        """An unsupported MCP_TRANSPORT value stops the start instead of
+        silently falling back to another transport."""
+        with patch.dict("src.main.MCP_CFG", {"transport": "sse"}):
+            with pytest.raises(ValueError, match="Unsupported MCP transport: 'sse'"):
+                RedisMCPServer().run()
+
+        mock_mcp_run.assert_not_called()
+
     @patch("src.main.mcp.run")
     def test_run_propagates_exceptions(self, mock_mcp_run):
         """Test that exceptions from mcp.run() are propagated."""
@@ -317,3 +477,65 @@ class TestCLIDefaultsDoNotOverrideEntraIDEnv:
         assert result.exit_code == 0
         for key, value in env_values.items():
             assert cfg.ENTRAID_CFG[key] == value
+
+
+class TestCLITransportOptions:
+    """--transport, --http-host, --http-port and --http-auth-token select how
+    the server is reached."""
+
+    def setup_method(self):
+        self.runner = CliRunner()
+
+    @patch("src.main.set_mcp_config_from_cli")
+    @patch("src.main.RedisMCPServer")
+    def test_transport_options_are_forwarded(self, mock_server_class, mock_set_config):
+        result = self.runner.invoke(
+            cli,
+            [
+                "--transport",
+                "streamable-http",
+                "--http-host",
+                "0.0.0.0",
+                "--http-port",
+                "9000",
+                "--http-auth-token",
+                "s3cret",
+            ],
+        )
+
+        assert result.exit_code == 0
+        mock_set_config.assert_called_once_with(
+            {
+                "transport": "streamable-http",
+                "http_host": "0.0.0.0",
+                "http_port": 9000,
+                "http_auth_token": "s3cret",
+            }
+        )
+        mock_server_class.return_value.run.assert_called_once()
+
+    @patch("src.main.set_mcp_config_from_cli")
+    @patch("src.main.RedisMCPServer")
+    def test_unset_options_are_not_forwarded(self, mock_server_class, mock_set_config):
+        """Unset options must not override MCP_* env config."""
+        result = self.runner.invoke(cli, [])
+
+        assert result.exit_code == 0
+        mock_set_config.assert_not_called()
+
+    @patch("src.main.RedisMCPServer")
+    def test_unknown_transport_is_rejected(self, mock_server_class):
+        result = self.runner.invoke(cli, ["--transport", "sse"])
+
+        assert result.exit_code != 0
+        assert "Invalid value for '--transport'" in result.output
+        mock_server_class.assert_not_called()
+
+    def test_help_lists_transport_options(self):
+        result = self.runner.invoke(cli, ["--help"])
+
+        assert result.exit_code == 0
+        assert "--transport" in result.output
+        assert "--http-host" in result.output
+        assert "--http-port" in result.output
+        assert "--http-auth-token" in result.output
