@@ -13,18 +13,29 @@ DEFAULT_TOKEN_REQUEST_EXECUTION_TIMEOUT_MS = 10000  # 10 seconds
 DEFAULT_RETRY_MAX_ATTEMPTS = 3
 DEFAULT_RETRY_DELAY_MS = 100
 
+
+def _env_flag(name: str) -> bool:
+    """Read a boolean environment variable.
+
+    "true", "1" and "t" turn it on, in any case and with surrounding spaces
+    ignored, so `REDIS_SSL=True`, as the README writes it, works like
+    `REDIS_SSL=true`. Anything else, or unset, leaves it off.
+    """
+    return os.getenv(name, "").strip().lower() in ("true", "1", "t")
+
+
 REDIS_CFG = {
     "host": os.getenv("REDIS_HOST", "127.0.0.1"),
     "port": int(os.getenv("REDIS_PORT", 6379)),
     "username": os.getenv("REDIS_USERNAME", None),
     "password": os.getenv("REDIS_PWD", ""),
-    "ssl": os.getenv("REDIS_SSL", False) in ("true", "1", "t"),
+    "ssl": _env_flag("REDIS_SSL"),
     "ssl_ca_path": os.getenv("REDIS_SSL_CA_PATH", None),
     "ssl_keyfile": os.getenv("REDIS_SSL_KEYFILE", None),
     "ssl_certfile": os.getenv("REDIS_SSL_CERTFILE", None),
     "ssl_cert_reqs": os.getenv("REDIS_SSL_CERT_REQS", "required"),
     "ssl_ca_certs": os.getenv("REDIS_SSL_CA_CERTS", None),
-    "cluster_mode": os.getenv("REDIS_CLUSTER_MODE", False) in ("true", "1", "t"),
+    "cluster_mode": _env_flag("REDIS_CLUSTER_MODE"),
     "db": int(os.getenv("REDIS_DB", 0)),
 }
 
