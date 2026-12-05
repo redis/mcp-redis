@@ -35,6 +35,120 @@ async def test_scan_all_keys_cluster_mode():
 
 
 @pytest.mark.asyncio
+async def test_scan_keys_cluster_mode_multi_call():
+    """Cluster scan_keys returns an opaque string cursor and completes when all nodes finish."""
+    node_a = object()
+    calls = []
+
+    def execute_command(cmd, cursor, *args, **kwargs):
+        assert cmd == "SCAN"
+        if isinstance(cursor, dict):
+            raise DataError("Invalid input of type: 'dict'.")
+        target = kwargs.get("target_nodes")
+        calls.append((cursor, target))
+        if cursor == 0 and target is None:
+            return ({"node-a": 7, "node-b": 0}, [b"user:1", b"user:2"])
+        if cursor == 7 and target is node_a:
+            return ({"node-a": 0}, [b"user:3"])
+        raise AssertionError(
+            f"Unexpected SCAN call: cursor={cursor!r}, target={target!r}"
+        )
+
+    cluster = MagicMock(spec=RedisCluster)
+    cluster.execute_command.side_effect = execute_command
+    cluster.scan = partial(RedisCluster.scan, cluster)
+    cluster.get_node.side_effect = lambda node_name: (
+        node_a if node_name == "node-a" else None
+    )
+
+    with patch.object(
+        misc.RedisConnectionManager, "get_connection", return_value=cluster
+    ):
+        page1 = await misc.scan_keys("user:*")
+        assert isinstance(page1, dict)
+        assert page1["keys"] == ["user:1", "user:2"]
+        assert page1["total_scanned"] == 2
+        assert page1["scan_complete"] is False
+        assert isinstance(page1["cursor"], str)
+
+        page2 = await misc.scan_keys("user:*", cursor=page1["cursor"])
+        assert isinstance(page2, dict)
+        assert page2["keys"] == ["user:3"]
+        assert page2["total_scanned"] == 1
+        assert page2["scan_complete"] is True
+        assert page2["cursor"] == 0
+
+    assert calls == [(0, None), (7, node_a)]
+    cluster.get_node.assert_called_once_with(node_name="node-a")
+
+
+@pytest.mark.asyncio
+async def test_scan_keys_cluster_mode_single_call_complete():
+    """When all cluster nodes return 0 on the first scan, cursor is 0 and scan_complete is True."""
+    cluster = MagicMock(spec=RedisCluster)
+    cluster.execute_command.return_value = (
+        {"node-a": 0, "node-b": 0},
+        [b"user:1"],
+    )
+    cluster.scan = partial(RedisCluster.scan, cluster)
+
+    with patch.object(
+        misc.RedisConnectionManager, "get_connection", return_value=cluster
+    ):
+        result = await misc.scan_keys("user:*")
+
+    assert result == {
+        "cursor": 0,
+        "keys": ["user:1"],
+        "total_scanned": 1,
+        "scan_complete": True,
+    }
+
+
+@pytest.mark.asyncio
+async def test_scan_keys_standalone_mode():
+    """Standalone scan_keys keeps integer cursors unchanged."""
+    client = MagicMock()
+    client.scan.side_effect = [
+        (42, [b"k1"]),
+        (0, [b"k2"]),
+    ]
+
+    with patch.object(
+        misc.RedisConnectionManager, "get_connection", return_value=client
+    ):
+        page1 = await misc.scan_keys("k*", count=10)
+        assert page1 == {
+            "cursor": 42,
+            "keys": ["k1"],
+            "total_scanned": 1,
+            "scan_complete": False,
+        }
+
+        page2 = await misc.scan_keys("k*", count=10, cursor=42)
+        assert page2 == {
+            "cursor": 0,
+            "keys": ["k2"],
+            "total_scanned": 1,
+            "scan_complete": True,
+        }
+
+
+@pytest.mark.asyncio
+async def test_scan_keys_invalid_cluster_cursor():
+    """Malformed string cursor returns an error message instead of raising."""
+    cluster = MagicMock(spec=RedisCluster)
+
+    with patch.object(
+        misc.RedisConnectionManager, "get_connection", return_value=cluster
+    ):
+        result = await misc.scan_keys("user:*", cursor="not-json")
+
+    assert isinstance(result, str)
+    assert "Error scanning keys" in result
+
+
+@pytest.mark.asyncio
 async def test_search_redis_documents_url_not_configured(monkeypatch):
     """Return a clear error if MCP_DOCS_SEARCH_URL is not set for search_redis_documents."""
     monkeypatch.setattr(misc, "MCP_DOCS_SEARCH_URL", "")
