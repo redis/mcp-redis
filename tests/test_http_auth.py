@@ -21,7 +21,12 @@ from jwt.algorithms import RSAAlgorithm
 from jwt.exceptions import PyJWKClientConnectionError
 from mcp.server.fastmcp import FastMCP
 
-from src.common.http_auth import JWTTokenVerifier, _fetch_json, token_scopes
+from src.common.http_auth import (
+    JWTTokenVerifier,
+    _fetch_json,
+    is_access_token,
+    token_scopes,
+)
 from src.common.server import configure_http_jwt_auth
 
 ISSUER = "https://issuer.example.com"
@@ -68,7 +73,7 @@ def issuer_keys(signing_key):
         yield fetch
 
 
-def make_token(key, algorithm="RS256", kid=KID, **claims):
+def make_token(key, algorithm="RS256", kid=KID, typ=None, **claims):
     """Sign a token that passes the check unless `claims` say otherwise.
     A claim set to None is left out."""
     payload = {
@@ -81,7 +86,15 @@ def make_token(key, algorithm="RS256", kid=KID, **claims):
     }
     payload.update(claims)
     payload = {name: value for name, value in payload.items() if value is not None}
-    return jwt.encode(payload, key, algorithm=algorithm, headers={"kid": kid})
+    headers = {"kid": kid}
+    if typ:
+        headers["typ"] = typ
+    return jwt.encode(payload, key, algorithm=algorithm, headers=headers)
+
+
+def make_id_token(key, **claims):
+    """Sign what a user's sign-in hands to the client: no scopes, no client."""
+    return make_token(key, azp=None, scope=None, nonce="n-0S6_WzA2Mj", **claims)
 
 
 class TestTokenScopes:
@@ -96,8 +109,36 @@ class TestTokenScopes:
         """Okta."""
         assert token_scopes({"scp": ["a", "b"]}) == ["a", "b"]
 
+    def test_roles_claim(self):
+        """Microsoft Entra ID, for a caller without a signed-in user."""
+        assert token_scopes({"roles": ["a", "b"]}) == ["a", "b"]
+
+    def test_scopes_and_roles(self):
+        assert token_scopes({"scp": "a", "roles": ["b"]}) == ["a", "b"]
+
     def test_no_scopes(self):
         assert token_scopes({}) == []
+
+
+class TestIsAccessToken:
+    @pytest.mark.parametrize("typ", ["at+jwt", "application/at+jwt", "AT+JWT"])
+    def test_typed_access_token(self, typ):
+        assert is_access_token({"typ": typ}, {"nonce": "n"})
+
+    @pytest.mark.parametrize("claim", ["scope", "scp"])
+    def test_token_with_scopes(self, claim):
+        """Scopes outweigh a nonce, which some issuers copy into access tokens."""
+        assert is_access_token({"typ": "JWT"}, {claim: "a", "nonce": "n"})
+
+    def test_service_token(self):
+        assert is_access_token({"typ": "JWT"}, {"roles": ["a"], "azp": "client-1"})
+
+    @pytest.mark.parametrize("claim", ["nonce", "at_hash", "c_hash"])
+    def test_id_token(self, claim):
+        assert not is_access_token({"typ": "JWT"}, {"sub": "user-1", claim: "x"})
+
+    def test_id_token_with_roles(self):
+        assert not is_access_token({}, {"roles": ["a"], "nonce": "n"})
 
 
 @pytest.mark.usefixtures("issuer_keys")
@@ -166,6 +207,29 @@ class TestJWTTokenVerifier:
     async def test_rejects_garbage(self, verifier):
         assert await verifier.verify_token("not-a-token") is None
 
+    async def test_rejects_id_token(self, verifier, signing_key, caplog):
+        token = make_id_token(signing_key, auth_time=int(time.time()))
+
+        with caplog.at_level("INFO"):
+            assert await verifier.verify_token(token) is None
+
+        assert "Rejected a bearer token: it is an ID token" in caplog.text
+        assert token not in caplog.text
+
+    async def test_accepts_typed_access_token(self, verifier, signing_key):
+        token = make_token(signing_key, typ="at+jwt", scope=None, nonce="n")
+
+        assert await verifier.verify_token(token) is not None
+
+    async def test_accepts_service_token(self, verifier, signing_key):
+        """No user and no scopes, what the service may do is in its roles."""
+        token = make_token(signing_key, scope=None, sub=None, roles=["redis.read"])
+
+        access = await verifier.verify_token(token)
+
+        assert access.client_id == "client-1"
+        assert access.scopes == ["redis.read"]
+
     async def test_rejection_does_not_log_the_token(self, verifier, other_key, caplog):
         token = make_token(other_key)
 
@@ -228,6 +292,26 @@ class TestKeyDiscovery:
             assert await verifier.verify_token(make_token(signing_key)) is None
 
         assert "Could not discover the signing keys" in caplog.text
+
+    async def test_rejects_keys_served_over_plain_http(
+        self, signing_key, issuer_keys, caplog
+    ):
+        verifier = JWTTokenVerifier(ISSUER, AUDIENCE)
+        metadata = {"issuer": ISSUER, "jwks_uri": "http://issuer.example.com/keys"}
+
+        with patch(FETCH_DISCOVERY, AsyncMock(return_value=metadata)):
+            assert await verifier.verify_token(make_token(signing_key)) is None
+
+        issuer_keys.assert_not_called()
+        assert verifier._jwks is None
+        assert "jwks_uri that is not https" in caplog.text
+
+    async def test_accepts_keys_served_over_http_on_loopback(self, signing_key):
+        verifier = JWTTokenVerifier(ISSUER, AUDIENCE)
+        metadata = {"issuer": ISSUER, "jwks_uri": "http://127.0.0.1:8080/keys"}
+
+        with patch(FETCH_DISCOVERY, AsyncMock(return_value=metadata)):
+            assert await verifier.verify_token(make_token(signing_key)) is not None
 
     async def test_discovery_is_retried_after_a_failure(self, signing_key):
         verifier = JWTTokenVerifier(ISSUER, AUDIENCE)
@@ -351,6 +435,32 @@ class TestBearerTokenEndpoint:
         response = await _initialize(server, make_token(signing_key))
 
         assert response.status_code == 200
+
+    async def test_service_with_required_role_is_served(self, signing_key):
+        server = FastMCP("test")
+        configure_http_jwt_auth(server, _auth_config(required_scopes=["redis.write"]))
+        token = make_token(signing_key, scope=None, roles=["redis.write"])
+
+        response = await _initialize(server, token)
+
+        assert response.status_code == 200
+
+    async def test_service_without_required_role_is_forbidden(self, signing_key):
+        server = FastMCP("test")
+        configure_http_jwt_auth(server, _auth_config(required_scopes=["redis.write"]))
+
+        response = await _initialize(server, make_token(signing_key, scope=None))
+
+        assert response.status_code == 403
+
+    async def test_id_token_is_unauthorized(self, signing_key):
+        """An ID token for a client whose ID is this server's audience."""
+        server = FastMCP("test")
+        configure_http_jwt_auth(server, _auth_config())
+
+        response = await _initialize(server, make_id_token(signing_key))
+
+        assert response.status_code == 401
 
     async def test_resource_url_is_advertised(self):
         """With a resource URL, clients are told where to get a token."""

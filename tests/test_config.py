@@ -441,6 +441,48 @@ class TestParseHTTPJWTAuth:
         with pytest.raises(ValueError, match=f"MCP_HTTP_AUTH_{name.upper()} must be"):
             cfg.parse_http_jwt_auth(_jwt_settings(**settings))
 
+    @pytest.mark.parametrize("name", ["issuer", "jwks_url"])
+    @pytest.mark.parametrize(
+        "url",
+        ["http://issuer.example.com", "http://10.0.0.5:8080", "http://keycloak"],
+    )
+    def test_issuer_and_key_url_must_be_https(self, name, url):
+        settings = {
+            "issuer": "https://issuer.example.com",
+            "audience": "api://redis-mcp",
+            name: url,
+        }
+
+        with pytest.raises(
+            ValueError, match=f"MCP_HTTP_AUTH_{name.upper()} must be an https URL"
+        ):
+            cfg.parse_http_jwt_auth(_jwt_settings(**settings))
+
+    @pytest.mark.parametrize("name", ["issuer", "jwks_url"])
+    @pytest.mark.parametrize(
+        "url",
+        ["http://127.0.0.1:8080", "http://localhost:8080", "http://[::1]:8080"],
+    )
+    def test_http_is_allowed_on_loopback(self, name, url):
+        settings = {
+            "issuer": "https://issuer.example.com",
+            "audience": "api://redis-mcp",
+            name: url,
+        }
+
+        assert cfg.parse_http_jwt_auth(_jwt_settings(**settings))[name] == url
+
+    def test_resource_url_may_be_http(self):
+        config = _jwt_settings(
+            issuer="https://issuer.example.com",
+            audience="api://redis-mcp",
+            resource_url="http://redis-mcp.internal/mcp",
+        )
+
+        auth = cfg.parse_http_jwt_auth(config)
+
+        assert auth["resource_url"] == "http://redis-mcp.internal/mcp"
+
 
 @patch.dict(os.environ, {}, clear=True)
 class TestMCPConfigDefaults:

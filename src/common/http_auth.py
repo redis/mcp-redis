@@ -17,6 +17,8 @@ from jwt import PyJWKClient
 from jwt.exceptions import PyJWKClientConnectionError
 from mcp.server.auth.provider import AccessToken, TokenVerifier
 
+from src.common.config import is_secure_url
+
 _logger = logging.getLogger(__name__)
 
 
@@ -71,14 +73,44 @@ async def _fetch_json(url: str) -> Any:
             return await response.json(content_type=None)
 
 
+# What RFC 9068 has an issuer put in the `typ` header of an access token
+ACCESS_TOKEN_TYPES = ("at+jwt", "application/at+jwt")
+
+# Claims OpenID Connect defines for ID tokens
+ID_TOKEN_CLAIMS = ("nonce", "at_hash", "c_hash")
+
+
+def is_access_token(header: dict, claims: dict) -> bool:
+    """Tell an access token from an ID token of the same issuer.
+
+    Both are signed with the same keys, and an ID token names the client it was
+    issued to as its audience. Where that client's ID is also the audience of
+    this server, an ID token passes every other check, although it was never
+    meant to be sent to an API.
+
+    The `typ` header settles it where the issuer sets it, but many do not
+    (Microsoft Entra ID among them). Without it, a token is taken for an access
+    token when it carries scopes, which an ID token does not, or when it has
+    none of the claims of an ID token. That last case is a token issued to a
+    service rather than to a user.
+    """
+    if str(header.get("typ", "")).lower() in ACCESS_TOKEN_TYPES:
+        return True
+    if "scope" in claims or "scp" in claims:
+        return True
+    return not any(claim in claims for claim in ID_TOKEN_CLAIMS)
+
+
 def token_scopes(claims: dict) -> list[str]:
     """Return the scopes a token carries.
 
     `scope` is the standard claim (a space-separated string). Some issuers use
-    `scp` instead, as a string (Microsoft Entra ID) or a list (Okta).
+    `scp` instead, as a string (Microsoft Entra ID) or a list (Okta). `roles`
+    is where Microsoft Entra ID puts the app roles granted to the caller, the
+    only way to say there what a service without a signed-in user may do.
     """
     scopes: list[str] = []
-    for claim in ("scope", "scp"):
+    for claim in ("scope", "scp", "roles"):
         value = claims.get(claim)
         if isinstance(value, str):
             scopes.extend(value.split())
@@ -91,7 +123,8 @@ class JWTTokenVerifier(TokenVerifier):
     """Verify JWT bearer tokens against the issuer's published signing keys.
 
     A token is accepted when it is signed by one of the issuer's keys, names
-    the expected issuer and audience, and has not expired. The signing keys
+    the expected issuer and audience, has not expired and is an access token
+    rather than an ID token. The signing keys
     come from `jwks_url`, or from the issuer's OpenID Connect discovery
     document when no URL is given.
     """
@@ -121,6 +154,11 @@ class JWTTokenVerifier(TokenVerifier):
             _logger.warning(
                 "Could not discover the signing keys of %s: %s", self.issuer, e
             )
+            return None
+
+        # The signature is verified by now, so the header can be trusted
+        if not is_access_token(jwt.get_unverified_header(token), claims):
+            _logger.info("Rejected a bearer token: it is an ID token")
             return None
 
         client_id = next(
@@ -168,4 +206,8 @@ class JWTTokenVerifier(TokenVerifier):
         jwks_url = metadata.get("jwks_uri")
         if not isinstance(jwks_url, str) or not jwks_url:
             raise ValueError(f"{url} has no jwks_uri")
+        # Section 3 of the same: the keys must be served over HTTPS. Over plain
+        # HTTP they could be replaced on the way, and with them who is trusted.
+        if not is_secure_url(jwks_url):
+            raise ValueError(f"{url} has a jwks_uri that is not https: {jwks_url!r}")
         return jwks_url

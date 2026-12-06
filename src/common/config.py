@@ -1,3 +1,4 @@
+import ipaddress
 import os
 import urllib.parse
 from typing import Optional
@@ -226,6 +227,25 @@ def _is_http_url(value: str) -> bool:
     return parsed.scheme in ("http", "https") and bool(parsed.netloc)
 
 
+def is_secure_url(value: str) -> bool:
+    """Whether what is fetched from this URL can be trusted to come from it.
+
+    That takes HTTPS. Plain HTTP is allowed to this machine only, where there
+    is no network in between, so that a local identity provider can be used.
+    """
+    parsed = urllib.parse.urlparse(value)
+    if parsed.scheme == "https":
+        return bool(parsed.netloc)
+    if parsed.scheme != "http" or not parsed.hostname:
+        return False
+    if parsed.hostname == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(parsed.hostname).is_loopback
+    except ValueError:
+        return False
+
+
 def parse_http_jwt_auth(config: dict) -> Optional[dict]:
     """Return the JWT validation settings of the streamable-http transport.
 
@@ -253,12 +273,20 @@ def parse_http_jwt_auth(config: dict) -> Optional[dict]:
                 "MCP_HTTP_AUTH_RESOURCE_URL."
             )
 
-    for name in ("issuer", "jwks_url", "resource_url"):
-        if auth[name] and not _is_http_url(auth[name]):
+    # The signing keys are what tokens are trusted by, so the issuer and the
+    # key URL must not be reachable over plain HTTP, where they can be replaced.
+    for name in ("issuer", "jwks_url"):
+        if auth[name] and not is_secure_url(auth[name]):
             raise ValueError(
-                f"MCP_HTTP_AUTH_{name.upper()} must be an http(s) URL, "
-                f"got {auth[name]!r}"
+                f"MCP_HTTP_AUTH_{name.upper()} must be an https URL (http is "
+                f"allowed for a loopback address only), got {auth[name]!r}"
             )
+
+    if auth["resource_url"] and not _is_http_url(auth["resource_url"]):
+        raise ValueError(
+            "MCP_HTTP_AUTH_RESOURCE_URL must be an http(s) URL, "
+            f"got {auth['resource_url']!r}"
+        )
 
     return {
         "issuer": auth["issuer"],

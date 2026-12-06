@@ -352,15 +352,21 @@ uvx --from redis-mcp-server@latest redis-mcp-server \
   --http-auth-audience redis-mcp
 ```
 
-A token is accepted when it is signed by one of the issuer's keys, names that issuer and audience, and has not expired. Requests without a valid token get `401`. With `--http-auth-required-scopes`, a valid token that lacks one of the listed scopes gets `403`.
+A token is accepted when it is signed by one of the issuer's keys, names that issuer and audience, has not expired and is an access token. Requests without a valid token get `401`. With `--http-auth-required-scopes`, a valid token that lacks one of the listed scopes gets `403`.
 
 | Option / variable | Description |
 |---|---|
 | `--http-auth-issuer` / `MCP_HTTP_AUTH_ISSUER` | Issuer of the tokens (their `iss` claim). Turns JWT validation on. |
 | `--http-auth-audience` / `MCP_HTTP_AUTH_AUDIENCE` | Audience the tokens must be issued for (their `aud` claim). Required with the issuer. |
-| `--http-auth-required-scopes` / `MCP_HTTP_AUTH_REQUIRED_SCOPES` | Comma-separated scopes a token must carry (its `scope` or `scp` claim). Optional. |
+| `--http-auth-required-scopes` / `MCP_HTTP_AUTH_REQUIRED_SCOPES` | Comma-separated scopes a token must carry (its `scope`, `scp` or `roles` claim). Optional. |
 | `--http-auth-jwks-url` / `MCP_HTTP_AUTH_JWKS_URL` | URL of the issuer's signing keys. By default it is read from the issuer's OpenID Connect discovery document (`<issuer>/.well-known/openid-configuration`). |
 | `--http-auth-resource-url` / `MCP_HTTP_AUTH_RESOURCE_URL` | Public URL of this server, for example `https://redis-mcp.example.com/mcp`. When set, the server publishes [OAuth protected resource metadata](https://datatracker.ietf.org/doc/html/rfc9728) so that MCP clients can find the issuer and sign in. Optional. |
+
+The issuer and the key URL have to be `https`, including a key URL found through discovery; plain `http` is accepted for a loopback address only, for an identity provider running on the same machine.
+
+Set the required scopes whenever you can. Without them, every access token the issuer signs for the audience is accepted, whoever it was issued to. With Microsoft Entra ID that includes any application in the tenant, so require a scope for signed-in users or an app role for services (both are checked against `--http-auth-required-scopes`).
+
+ID tokens are refused: they tell a client who signed in and are not meant for an API. Access tokens marked as such (`typ: at+jwt`) are told apart reliably. Not every issuer marks them, Microsoft Entra ID among them, and there an ID token without a `nonce` cannot be told from a service's access token. It only matters when the audience is the ID of the client users sign in to, so give this server an audience of its own, or require a scope.
 
 The server only validates tokens; it does not issue them or run a sign-in flow. The check is the same for every tool, so use the [tool allowlist](#restricting-the-exposed-tools) to decide what callers can do. Signed (asymmetric) tokens only: shared-secret algorithms such as HS256 are refused. The shared token and JWT validation cannot be combined.
 
