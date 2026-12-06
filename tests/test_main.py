@@ -165,6 +165,107 @@ class TestRedisMCPServer:
 
         mock_mcp_run.assert_not_called()
 
+    @patch("src.main.configure_http_jwt_auth")
+    @patch("src.main.configure_http_auth")
+    @patch("src.main.configure_http_transport")
+    @patch("src.main.mcp.run")
+    def test_run_other_host_with_jwt_settings_requires_a_jwt(
+        self, mock_mcp_run, mock_configure_http, mock_configure_auth, mock_configure_jwt
+    ):
+        """JWT validation is the other way to be allowed off loopback."""
+        from src.main import mcp
+
+        with patch.dict(
+            "src.main.MCP_CFG",
+            {
+                "transport": "streamable-http",
+                "http_host": "0.0.0.0",
+                "http_port": 9000,
+                "http_auth_token": None,
+                "http_auth_issuer": "https://issuer.example.com",
+                "http_auth_audience": "api://redis-mcp",
+            },
+        ):
+            RedisMCPServer().run()
+
+        mock_configure_auth.assert_not_called()
+        mock_configure_jwt.assert_called_once_with(
+            mcp,
+            {
+                "issuer": "https://issuer.example.com",
+                "audience": "api://redis-mcp",
+                "required_scopes": [],
+                "jwks_url": None,
+                "resource_url": None,
+            },
+        )
+        mock_mcp_run.assert_called_once_with(transport="streamable-http")
+
+    @patch("src.main.configure_http_jwt_auth")
+    @patch("src.main.configure_http_auth")
+    @patch("src.main.configure_http_transport")
+    @patch("src.main.mcp.run")
+    def test_run_refuses_shared_token_together_with_jwt_settings(
+        self, mock_mcp_run, mock_configure_http, mock_configure_auth, mock_configure_jwt
+    ):
+        with patch.dict(
+            "src.main.MCP_CFG",
+            {
+                "transport": "streamable-http",
+                "http_host": "127.0.0.1",
+                "http_port": 8000,
+                "http_auth_token": "s3cret",
+                "http_auth_issuer": "https://issuer.example.com",
+                "http_auth_audience": "api://redis-mcp",
+            },
+        ):
+            with pytest.raises(ValueError, match="Use one of them"):
+                RedisMCPServer().run()
+
+        mock_mcp_run.assert_not_called()
+
+    @pytest.mark.parametrize("host", ["127.0.0.1", "0.0.0.0"])
+    @patch("src.main.configure_http_transport")
+    @patch("src.main.mcp.run")
+    def test_run_stops_on_incomplete_jwt_settings(
+        self, mock_mcp_run, mock_configure_http, host
+    ):
+        with patch.dict(
+            "src.main.MCP_CFG",
+            {
+                "transport": "streamable-http",
+                "http_host": host,
+                "http_port": 8000,
+                "http_auth_token": None,
+                "http_auth_issuer": "https://issuer.example.com",
+                "http_auth_audience": None,
+            },
+        ):
+            with pytest.raises(ValueError, match="MCP_HTTP_AUTH_AUDIENCE is required"):
+                RedisMCPServer().run()
+
+        mock_mcp_run.assert_not_called()
+
+    @patch("src.main.configure_http_jwt_auth")
+    @patch("src.main.configure_http_auth")
+    @patch("src.main.mcp.run")
+    def test_run_ignores_auth_settings_over_stdio(
+        self, mock_mcp_run, mock_configure_auth, mock_configure_jwt
+    ):
+        with patch.dict(
+            "src.main.MCP_CFG",
+            {
+                "transport": "stdio",
+                "http_auth_token": "s3cret",
+                "http_auth_issuer": "https://issuer.example.com",
+            },
+        ):
+            RedisMCPServer().run()
+
+        mock_configure_auth.assert_not_called()
+        mock_configure_jwt.assert_not_called()
+        mock_mcp_run.assert_called_once_with(transport="stdio")
+
     @patch("src.main.configure_http_auth")
     @patch("src.main.configure_http_transport")
     @patch("src.main.mcp.run")
@@ -531,6 +632,46 @@ class TestCLITransportOptions:
         assert "Invalid value for '--transport'" in result.output
         mock_server_class.assert_not_called()
 
+    @patch("src.main.set_mcp_config_from_cli")
+    @patch("src.main.RedisMCPServer")
+    def test_jwt_options_are_forwarded(self, mock_server_class, mock_set_config):
+        result = self.runner.invoke(
+            cli,
+            [
+                "--http-auth-issuer",
+                "https://issuer.example.com",
+                "--http-auth-audience",
+                "api://redis-mcp",
+                "--http-auth-required-scopes",
+                "redis.read,redis.write",
+                "--http-auth-jwks-url",
+                "https://issuer.example.com/keys",
+                "--http-auth-resource-url",
+                "https://redis-mcp.example.com/mcp",
+            ],
+        )
+
+        assert result.exit_code == 0
+        mock_set_config.assert_called_once_with(
+            {
+                "http_auth_issuer": "https://issuer.example.com",
+                "http_auth_audience": "api://redis-mcp",
+                "http_auth_required_scopes": "redis.read,redis.write",
+                "http_auth_jwks_url": "https://issuer.example.com/keys",
+                "http_auth_resource_url": "https://redis-mcp.example.com/mcp",
+            }
+        )
+
+    @patch("src.main.set_mcp_config_from_cli")
+    @patch("src.main.RedisMCPServer")
+    def test_blank_issuer_is_forwarded(self, mock_server_class, mock_set_config):
+        """A blank issuer has to reach the configuration, where it is an error,
+        rather than be dropped and leave the check off."""
+        result = self.runner.invoke(cli, ["--http-auth-issuer", ""])
+
+        assert result.exit_code == 0
+        mock_set_config.assert_called_once_with({"http_auth_issuer": ""})
+
     def test_help_lists_transport_options(self):
         result = self.runner.invoke(cli, ["--help"])
 
@@ -539,3 +680,5 @@ class TestCLITransportOptions:
         assert "--http-host" in result.output
         assert "--http-port" in result.output
         assert "--http-auth-token" in result.output
+        assert "--http-auth-issuer" in result.output
+        assert "--http-auth-audience" in result.output

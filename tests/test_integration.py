@@ -6,10 +6,12 @@ These tests actually start the MCP server process and verify it can handle real 
 
 import json
 import socket
+import threading
 import subprocess
 import sys
 import time
 import os
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -567,3 +569,143 @@ class TestMCPServerIntegration:
         }
         server_process.stdin.write(json.dumps(initialized_notification) + "\n")
         server_process.stdin.flush()
+
+
+@pytest.mark.integration
+class TestJWTIntegration:
+    """Start the actual server with JWT validation on, next to a token issuer
+    that serves a discovery document and its signing keys."""
+
+    AUDIENCE = "api://redis-mcp"
+
+    @pytest.fixture(scope="class")
+    def signing_key(self):
+        from cryptography.hazmat.primitives.asymmetric import rsa
+
+        return rsa.generate_private_key(public_exponent=65537, key_size=2048)
+
+    @pytest.fixture
+    def issuer(self, signing_key):
+        from jwt.algorithms import RSAAlgorithm
+
+        jwk = RSAAlgorithm.to_jwk(signing_key.public_key(), as_dict=True)
+        jwk.update(kid="test-key", use="sig", alg="RS256")
+        documents = {}
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = json.dumps(documents.get(self.path)).encode()
+                self.send_response(200 if self.path in documents else 404)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        url = f"http://127.0.0.1:{server.server_port}"
+        documents["/.well-known/openid-configuration"] = {
+            "issuer": url,
+            "jwks_uri": f"{url}/keys",
+        }
+        documents["/keys"] = {"keys": [jwk]}
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+
+        yield url
+
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+    @pytest.fixture
+    def http_server(self, issuer):
+        # Listening on every address without a shared token: validating JWTs is
+        # the other way to be allowed there
+        env = {
+            "MCP_HTTP_HOST": "0.0.0.0",
+            "MCP_HTTP_AUTH_ISSUER": issuer,
+            "MCP_HTTP_AUTH_AUDIENCE": self.AUDIENCE,
+            "MCP_HTTP_AUTH_REQUIRED_SCOPES": "redis.read",
+        }
+        process, url = TestStreamableHTTPIntegration._start(env)
+        yield url
+        TestStreamableHTTPIntegration._stop(process)
+
+    def _token(self, signing_key, issuer, **claims):
+        import jwt
+
+        payload = {
+            "iss": issuer,
+            "aud": self.AUDIENCE,
+            "sub": "user-1",
+            "exp": int(time.time()) + 300,
+            "scope": "redis.read",
+            **claims,
+        }
+        return jwt.encode(
+            payload, signing_key, algorithm="RS256", headers={"kid": "test-key"}
+        )
+
+    async def _initialize(self, url, token=None):
+        import httpx
+
+        headers = {"Accept": "application/json, text/event-stream"}
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        request = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-03-26",
+                "capabilities": {},
+                "clientInfo": {"name": "test-client", "version": "1.0.0"},
+            },
+        }
+        async with httpx.AsyncClient() as client:
+            return await client.post(url, json=request, headers=headers)
+
+    async def test_client_with_token_can_list_tools(
+        self, http_server, issuer, signing_key
+    ):
+        from mcp import ClientSession
+        from mcp.client.streamable_http import streamablehttp_client
+
+        headers = {"Authorization": f"Bearer {self._token(signing_key, issuer)}"}
+        async with streamablehttp_client(http_server, headers=headers) as (
+            read,
+            write,
+            _,
+        ):
+            async with ClientSession(read, write) as session:
+                await session.initialize()
+                tools = await session.list_tools()
+
+        assert {"get", "set", "delete", "scan_keys"} <= {t.name for t in tools.tools}
+
+    async def test_client_without_token_is_unauthorized(self, http_server):
+        response = await self._initialize(http_server)
+
+        assert response.status_code == 401
+        assert response.headers["www-authenticate"].startswith("Bearer ")
+
+    async def test_token_for_another_audience_is_unauthorized(
+        self, http_server, issuer, signing_key
+    ):
+        token = self._token(signing_key, issuer, aud="api://something-else")
+
+        response = await self._initialize(http_server, token)
+
+        assert response.status_code == 401
+
+    async def test_token_without_required_scope_is_forbidden(
+        self, http_server, issuer, signing_key
+    ):
+        token = self._token(signing_key, issuer, scope="redis.other")
+
+        response = await self._initialize(http_server, token)
+
+        assert response.status_code == 403
