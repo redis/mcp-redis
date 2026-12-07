@@ -402,3 +402,39 @@ class TestMCPConfigDefaults:
         assert config["http_host"] == "0.0.0.0"
         assert config["http_port"] == 9000
         assert config["http_auth_token"] == "s3cret"
+
+
+class TestEnvFlags:
+    """REDIS_SSL and REDIS_CLUSTER_MODE accept the spellings the README shows."""
+
+    @pytest.fixture(autouse=True)
+    def _restore_config(self):
+        yield
+        # Reloading under a patched environment leaves the module-level
+        # config with the test's values; reload it once more with the real one.
+        import importlib
+
+        importlib.reload(cfg)
+
+    @staticmethod
+    def _load(**env):
+        import importlib
+
+        with patch.dict(os.environ, env, clear=True):
+            with patch("src.common.config.load_dotenv"):
+                importlib.reload(cfg)
+        return cfg.REDIS_CFG
+
+    @pytest.mark.parametrize("value", ["true", "True", "TRUE", "1", "t", "T", " true "])
+    def test_true_spellings_enable_ssl_and_cluster_mode(self, value):
+        config = self._load(REDIS_SSL=value, REDIS_CLUSTER_MODE=value)
+
+        assert config["ssl"] is True
+        assert config["cluster_mode"] is True
+
+    @pytest.mark.parametrize("value", ["false", "False", "FALSE", "0", "f", ""])
+    def test_false_spellings_leave_ssl_and_cluster_mode_off(self, value):
+        config = self._load(REDIS_SSL=value, REDIS_CLUSTER_MODE=value)
+
+        assert config["ssl"] is False
+        assert config["cluster_mode"] is False
