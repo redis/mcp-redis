@@ -71,8 +71,11 @@ async def test_scan_keys_cluster_mode_multi_call():
         assert page1["scan_complete"] is False
         assert isinstance(page1["cursor"], str)
 
-        page2 = await misc.scan_keys("user:*", cursor=page1["cursor"])
-        assert isinstance(page2, dict)
+        # Go through FastMCP's argument handling, as a client would
+        _content, structured = await misc.mcp.call_tool(
+            "scan_keys", {"pattern": "user:*", "cursor": page1["cursor"]}
+        )
+        page2 = structured["result"]
         assert page2["keys"] == ["user:3"]
         assert page2["total_scanned"] == 1
         assert page2["scan_complete"] is True
@@ -125,13 +128,18 @@ async def test_scan_keys_standalone_mode():
             "scan_complete": False,
         }
 
-        page2 = await misc.scan_keys("k*", count=10, cursor=42)
+        _content, structured = await misc.mcp.call_tool(
+            "scan_keys", {"pattern": "k*", "count": 10, "cursor": "42"}
+        )
+        page2 = structured["result"]
         assert page2 == {
             "cursor": 0,
             "keys": ["k2"],
             "total_scanned": 1,
             "scan_complete": True,
         }
+
+    client.scan.assert_called_with(cursor=42, match="k*", count=10)
 
 
 @pytest.mark.asyncio

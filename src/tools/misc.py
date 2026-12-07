@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import json
 from typing import Any, Dict, Union, List
 import aiohttp
@@ -117,6 +118,11 @@ async def rename(old_key: str, new_key: str) -> Dict[str, Any]:
         return {"error": str(e)}
 
 
+def _encode_cluster_cursor(pending: Dict[str, int]) -> str:
+    # Must not be valid JSON: FastMCP would decode it into a dict and reject it
+    return base64.urlsafe_b64encode(json.dumps(pending).encode()).decode()
+
+
 @mcp.tool(annotations=READ_ONLY)
 async def scan_keys(
     pattern: str = "*", count: int = 100, cursor: Union[int, str] = 0
@@ -158,7 +164,10 @@ async def scan_keys(
 
         if isinstance(cursor, str):
             try:
-                parsed = json.loads(cursor)
+                # Numeric strings are plain cursors, anything else is a cluster cursor
+                parsed = json.loads(
+                    cursor if cursor.isdigit() else base64.urlsafe_b64decode(cursor)
+                )
             except ValueError:
                 return f"Error scanning keys with pattern '{pattern}': invalid cursor"
 
@@ -168,7 +177,7 @@ async def scan_keys(
                     pending = {
                         node: cur for node, cur in next_cursor.items() if cur != 0
                     }
-                    next_cursor = json.dumps(pending) if pending else 0
+                    next_cursor = _encode_cluster_cursor(pending) if pending else 0
                     scan_complete = not pending
                 else:
                     scan_complete = next_cursor == 0
@@ -198,7 +207,7 @@ async def scan_keys(
                     if next_node_cursor != 0:
                         pending[node_name] = next_node_cursor
 
-                next_cursor = json.dumps(pending) if pending else 0
+                next_cursor = _encode_cluster_cursor(pending) if pending else 0
                 scan_complete = not pending
             else:
                 return f"Error scanning keys with pattern '{pattern}': invalid cursor"
@@ -206,7 +215,7 @@ async def scan_keys(
             next_cursor, keys = r.scan(cursor=cursor, match=pattern, count=count)
             if isinstance(next_cursor, dict):
                 pending = {node: cur for node, cur in next_cursor.items() if cur != 0}
-                next_cursor = json.dumps(pending) if pending else 0
+                next_cursor = _encode_cluster_cursor(pending) if pending else 0
                 scan_complete = not pending
             else:
                 scan_complete = next_cursor == 0
