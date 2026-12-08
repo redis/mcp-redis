@@ -1,4 +1,6 @@
 import asyncio
+import base64
+import json
 from typing import Any, Dict, Union, List
 import aiohttp
 
@@ -116,9 +118,14 @@ async def rename(old_key: str, new_key: str) -> Dict[str, Any]:
         return {"error": str(e)}
 
 
+def _encode_cluster_cursor(pending: Dict[str, int]) -> str:
+    # Must not be valid JSON: FastMCP would decode it into a dict and reject it
+    return base64.urlsafe_b64encode(json.dumps(pending).encode()).decode()
+
+
 @mcp.tool(annotations=READ_ONLY)
 async def scan_keys(
-    pattern: str = "*", count: int = 100, cursor: int = 0
+    pattern: str = "*", count: int = 100, cursor: Union[int, str] = 0
 ) -> Union[str, Dict[str, Any]]:
     """
     Scan keys in the Redis database using the SCAN command (non-blocking, production-safe).
@@ -136,11 +143,12 @@ async def scan_keys(
         count: Hint for the number of keys to return per iteration (default 100).
                Redis may return more or fewer keys than this hint.
         cursor: The cursor position to start scanning from (0 to start from beginning).
-                To continue scanning, use the cursor value returned from previous call.
+                To continue scanning, pass the cursor value returned from the previous call
+                (an integer in standalone mode, or an opaque string in cluster mode).
 
     Returns:
         A dictionary containing:
-        - 'cursor': Next cursor position (0 means scan is complete)
+        - 'cursor': Next cursor position (0 means scan is complete; opaque string in cluster mode)
         - 'keys': List of keys found in this iteration (PARTIAL RESULTS)
         - 'total_scanned': Number of keys returned in this batch
         - 'scan_complete': Boolean indicating if scan is finished
@@ -153,7 +161,64 @@ async def scan_keys(
     """
     try:
         r = RedisConnectionManager.get_connection()
-        cursor, keys = r.scan(cursor=cursor, match=pattern, count=count)
+
+        if isinstance(cursor, str):
+            try:
+                # Numeric strings are plain cursors, anything else is a cluster cursor
+                parsed = json.loads(
+                    cursor if cursor.isdigit() else base64.urlsafe_b64decode(cursor)
+                )
+            except ValueError:
+                return f"Error scanning keys with pattern '{pattern}': invalid cursor"
+
+            if isinstance(parsed, int) and not isinstance(parsed, bool):
+                next_cursor, keys = r.scan(cursor=parsed, match=pattern, count=count)
+                if isinstance(next_cursor, dict):
+                    pending = {
+                        node: cur for node, cur in next_cursor.items() if cur != 0
+                    }
+                    next_cursor = _encode_cluster_cursor(pending) if pending else 0
+                    scan_complete = not pending
+                else:
+                    scan_complete = next_cursor == 0
+            elif isinstance(parsed, dict) and all(
+                isinstance(k, str) and isinstance(v, int) and not isinstance(v, bool)
+                for k, v in parsed.items()
+            ):
+                if not hasattr(r, "get_node"):
+                    return f"Error scanning keys with pattern '{pattern}': cluster cursor is only valid in cluster mode"
+
+                keys = []
+                pending = {}
+                for node_name, node_cursor in parsed.items():
+                    if node_cursor == 0:
+                        continue
+                    node = r.get_node(node_name=node_name)
+                    if node is None:
+                        return f"Error scanning keys with pattern '{pattern}': cluster node '{node_name}' not found"
+                    cur, node_keys = r.scan(
+                        cursor=node_cursor,
+                        match=pattern,
+                        count=count,
+                        target_nodes=node,
+                    )
+                    keys.extend(node_keys)
+                    next_node_cursor = cur[node_name] if isinstance(cur, dict) else cur
+                    if next_node_cursor != 0:
+                        pending[node_name] = next_node_cursor
+
+                next_cursor = _encode_cluster_cursor(pending) if pending else 0
+                scan_complete = not pending
+            else:
+                return f"Error scanning keys with pattern '{pattern}': invalid cursor"
+        else:
+            next_cursor, keys = r.scan(cursor=cursor, match=pattern, count=count)
+            if isinstance(next_cursor, dict):
+                pending = {node: cur for node, cur in next_cursor.items() if cur != 0}
+                next_cursor = _encode_cluster_cursor(pending) if pending else 0
+                scan_complete = not pending
+            else:
+                scan_complete = next_cursor == 0
 
         # Convert bytes to strings if needed
         decoded_keys = [
@@ -161,10 +226,10 @@ async def scan_keys(
         ]
 
         return {
-            "cursor": cursor,
+            "cursor": next_cursor,
             "keys": decoded_keys,
             "total_scanned": len(decoded_keys),
-            "scan_complete": cursor == 0,
+            "scan_complete": scan_complete,
         }
     except RedisError as e:
         return f"Error scanning keys with pattern '{pattern}': {str(e)}"
