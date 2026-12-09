@@ -154,6 +154,25 @@ class TestHashOperations:
         assert result == {"title": "doc", "vector": "<binary value: 4 bytes>"}
 
     @pytest.mark.asyncio
+    async def test_hgetall_binary_field_names_of_same_length(
+        self, mock_redis_connection_manager
+    ):
+        """Non-UTF-8 field names of equal length must not collapse into one key."""
+        mock_redis = mock_redis_connection_manager
+        mock_redis.hgetall.side_effect = [
+            UnicodeDecodeError("utf-8", b"\xff\xfe", 0, 1, "invalid start byte"),
+            {b"\xff\xfe": b"a", b"\xfd\xfc": b"b", b"name": b"x"},
+        ]
+
+        result = await hgetall("h")
+
+        assert result == {
+            "<binary field: fffe>": "a",
+            "<binary field: fdfc>": "b",
+            "name": "x",
+        }
+
+    @pytest.mark.asyncio
     async def test_hget_binary_value(self, mock_redis_connection_manager):
         """Reading a vector field with hget returns a placeholder, not an exception."""
         mock_redis = mock_redis_connection_manager

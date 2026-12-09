@@ -16,6 +16,17 @@ def _decode_or_describe(data: bytes) -> str:
         return f"<binary value: {len(data)} bytes>"
 
 
+def _decode_or_describe_name(data: bytes) -> str:
+    """Decode a field name as UTF-8, or give it a unique hex form.
+
+    The size alone would map names of equal length to the same dict key.
+    """
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return f"<binary field: {data.hex()}>"
+
+
 # Destructive: HSET replaces the value of a field that already exists.
 @mcp.tool(annotations=WRITE_DESTRUCTIVE)
 async def hset(
@@ -116,7 +127,7 @@ async def hgetall(name: str) -> dict:
         except UnicodeDecodeError:
             raw = RedisConnectionManager.get_connection(decode_responses=False)
             hash_data = {
-                _decode_or_describe(k): _decode_or_describe(v)
+                _decode_or_describe_name(k): _decode_or_describe(v)
                 for k, v in raw.hgetall(name).items()
             }
         return (
