@@ -8,6 +8,14 @@ from src.common.connection import RedisConnectionManager
 from src.common.server import mcp
 
 
+def _decode_or_describe(data: bytes) -> str:
+    """Decode bytes as UTF-8, or describe them if they are not text."""
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return f"<binary value: {len(data)} bytes>"
+
+
 # Destructive: HSET replaces the value of a field that already exists.
 @mcp.tool(annotations=WRITE_DESTRUCTIVE)
 async def hset(
@@ -49,11 +57,17 @@ async def hget(name: str, key: str) -> str:
         key: The field name inside the hash.
 
     Returns:
-        The field value or an error message.
+        The field value or an error message. A value that is not UTF-8 text
+        (such as a stored vector) is described by its size instead.
     """
     try:
         r = RedisConnectionManager.get_connection()
-        value = r.hget(name, key)
+        try:
+            value = r.hget(name, key)
+        except UnicodeDecodeError:
+            raw = RedisConnectionManager.get_connection(decode_responses=False)
+            data = raw.hget(name, key)
+            value = _decode_or_describe(data) if data is not None else None
         return (
             value if value is not None else f"Field '{key}' not found in hash '{name}'."
         )
@@ -92,11 +106,19 @@ async def hgetall(name: str) -> dict:
         name: The Redis hash key.
 
     Returns:
-        A dictionary of field-value pairs or an error message.
+        A dictionary of field-value pairs or an error message. A value that is
+        not UTF-8 text (such as a stored vector) is described by its size instead.
     """
     try:
         r = RedisConnectionManager.get_connection()
-        hash_data = r.hgetall(name)
+        try:
+            hash_data = r.hgetall(name)
+        except UnicodeDecodeError:
+            raw = RedisConnectionManager.get_connection(decode_responses=False)
+            hash_data = {
+                _decode_or_describe(k): _decode_or_describe(v)
+                for k, v in raw.hgetall(name).items()
+            }
         return (
             {k: v for k, v in hash_data.items()}
             if hash_data
