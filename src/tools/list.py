@@ -11,6 +11,7 @@ from src.common.annotations import (
 from src.common.connection import RedisConnectionManager
 from src.common.server import mcp
 from src.common.validation import check_expiration
+from src.tools.hash import _decode_or_describe
 
 
 # Destructive through `expire`: the optional TTL lands on the whole list,
@@ -83,28 +84,47 @@ async def rpush(
         return f"Error pushing value to list '{name}': {str(e)}"
 
 
+def _decode_popped(data: bytes) -> str:
+    """Decode a popped element, keeping all its bytes if it is not text.
+
+    The element is no longer in the list, so the reply is the only copy left.
+    """
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return f"<binary value: {data.hex()}>"
+
+
 @mcp.tool(annotations=WRITE_DESTRUCTIVE_NOT_IDEMPOTENT)
 async def lpop(name: str) -> str:
-    """Remove and return the first element from a Redis list."""
+    """Remove and return the first element from a Redis list.
+
+    An element that is not UTF-8 text is returned as hex.
+    """
     try:
-        r = RedisConnectionManager.get_connection()
-        value = r.lpop(name)
-        return (
-            value if value is not None else f"List '{name}' is empty or does not exist."
-        )
+        # Read raw bytes: a decoding client would fail after the pop had run.
+        r = RedisConnectionManager.get_connection(decode_responses=False)
+        data = r.lpop(name)
+        if data is None:
+            return f"List '{name}' is empty or does not exist."
+        return _decode_popped(data)
     except RedisError as e:
         return f"Error popping value from list '{name}': {str(e)}"
 
 
 @mcp.tool(annotations=WRITE_DESTRUCTIVE_NOT_IDEMPOTENT)
 async def rpop(name: str) -> str:
-    """Remove and return the last element from a Redis list."""
+    """Remove and return the last element from a Redis list.
+
+    An element that is not UTF-8 text is returned as hex.
+    """
     try:
-        r = RedisConnectionManager.get_connection()
-        value = r.rpop(name)
-        return (
-            value if value is not None else f"List '{name}' is empty or does not exist."
-        )
+        # Read raw bytes: a decoding client would fail after the pop had run.
+        r = RedisConnectionManager.get_connection(decode_responses=False)
+        data = r.rpop(name)
+        if data is None:
+            return f"List '{name}' is empty or does not exist."
+        return _decode_popped(data)
     except RedisError as e:
         return f"Error popping value from list '{name}': {str(e)}"
 
@@ -115,10 +135,15 @@ async def lrange(name: str, start: int, stop: int) -> Union[str, List[str]]:
 
     Returns:
     str: A JSON string containing the list of elements or an error message.
+        An element that is not UTF-8 text is described by its size instead.
     """
     try:
         r = RedisConnectionManager.get_connection()
-        values = r.lrange(name, start, stop)
+        try:
+            values = r.lrange(name, start, stop)
+        except UnicodeDecodeError:
+            raw = RedisConnectionManager.get_connection(decode_responses=False)
+            values = [_decode_or_describe(v) for v in raw.lrange(name, start, stop)]
         if not values:
             return f"List '{name}' is empty or does not exist."
         else:

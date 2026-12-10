@@ -142,6 +142,19 @@ class TestSetOperations:
         assert set(result) == {"member1", "member2", "member3"}
 
     @pytest.mark.asyncio
+    async def test_smembers_binary_value(self, mock_redis_connection_manager):
+        """A member that is not UTF-8 is described by its size."""
+        mock_redis = mock_redis_connection_manager
+        mock_redis.smembers.side_effect = [
+            UnicodeDecodeError("utf-8", b"\x80", 0, 1, "invalid start byte"),
+            {b"text", b"\x80\x04\xff"},
+        ]
+
+        result = await smembers("test_set")
+
+        assert sorted(result) == ["<binary value: 3 bytes>", "text"]
+
+    @pytest.mark.asyncio
     async def test_smembers_empty_set(self, mock_redis_connection_manager):
         """Test set members operation on empty set."""
         mock_redis = mock_redis_connection_manager

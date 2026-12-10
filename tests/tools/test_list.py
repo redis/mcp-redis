@@ -2,9 +2,12 @@
 Unit tests for src/tools/list.py
 """
 
+import json
+
 import pytest
 from redis.exceptions import RedisError
 
+from src.common.connection import RedisConnectionManager
 from src.tools.list import llen, lpop, lpush, lrange, rpop, rpush, lrem
 
 
@@ -126,7 +129,7 @@ class TestListOperations:
     async def test_lpop_success(self, mock_redis_connection_manager):
         """Test successful left pop operation."""
         mock_redis = mock_redis_connection_manager
-        mock_redis.lpop.return_value = "popped_value"
+        mock_redis.lpop.return_value = b"popped_value"
 
         result = await lpop("test_list")
 
@@ -157,7 +160,7 @@ class TestListOperations:
     async def test_rpop_success(self, mock_redis_connection_manager):
         """Test successful right pop operation."""
         mock_redis = mock_redis_connection_manager
-        mock_redis.rpop.return_value = "right_popped_value"
+        mock_redis.rpop.return_value = b"right_popped_value"
 
         result = await rpop("test_list")
 
@@ -183,6 +186,35 @@ class TestListOperations:
         result = await rpop("test_list")
 
         assert "Error popping value from list 'test_list': Connection failed" in result
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("tool", [lpop, rpop])
+    async def test_pop_binary_value_is_not_lost(
+        self, mock_redis_connection_manager, tool
+    ):
+        """The element is already gone from the list, so return all its bytes."""
+        mock_redis = mock_redis_connection_manager
+        getattr(mock_redis, tool.__name__).return_value = b"\x80\x04\xff"
+
+        result = await tool("test_list")
+
+        assert result == "<binary value: 8004ff>"
+        RedisConnectionManager.get_connection.assert_called_once_with(
+            decode_responses=False
+        )
+
+    @pytest.mark.asyncio
+    async def test_lrange_binary_value(self, mock_redis_connection_manager):
+        """A value that is not UTF-8 is described by its size."""
+        mock_redis = mock_redis_connection_manager
+        mock_redis.lrange.side_effect = [
+            UnicodeDecodeError("utf-8", b"\x80", 0, 1, "invalid start byte"),
+            [b"text", b"\x80\x04\xff"],
+        ]
+
+        result = await lrange("test_list", 0, -1)
+
+        assert json.loads(result) == ["text", "<binary value: 3 bytes>"]
 
     @pytest.mark.asyncio
     async def test_lrange_success(self, mock_redis_connection_manager):
@@ -383,6 +415,6 @@ class TestListOperations:
     @pytest.mark.parametrize("pop", [lpop, rpop])
     async def test_pop_empty_string(self, mock_redis_connection_manager, pop):
         """A popped empty string is still a successfully removed value."""
-        getattr(mock_redis_connection_manager, pop.__name__).return_value = ""
+        getattr(mock_redis_connection_manager, pop.__name__).return_value = b""
 
         assert await pop("test_list") == ""

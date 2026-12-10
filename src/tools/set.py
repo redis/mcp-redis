@@ -9,6 +9,7 @@ from src.common.annotations import (
 from src.common.connection import RedisConnectionManager
 from src.common.server import mcp
 from src.common.validation import check_expiration
+from src.tools.hash import _decode_or_describe
 
 
 # Destructive through `expire`: adding a member is additive, but the optional
@@ -75,11 +76,16 @@ async def smembers(name: str) -> Union[str, List[str]]:
         name: The Redis set key.
 
     Returns:
-        A list of values in the set or an error message.
+        A list of values in the set or an error message. A value that is not
+        UTF-8 text is described by its size instead.
     """
     try:
         r = RedisConnectionManager.get_connection()
-        members = r.smembers(name)
+        try:
+            members = r.smembers(name)
+        except UnicodeDecodeError:
+            raw = RedisConnectionManager.get_connection(decode_responses=False)
+            members = [_decode_or_describe(m) for m in raw.smembers(name)]
         return list(members) if members else f"Set '{name}' is empty or does not exist."
     except RedisError as e:
         return f"Error retrieving members of set '{name}': {str(e)}"
