@@ -6,6 +6,7 @@ from redis.exceptions import RedisError
 from src.common.annotations import READ_ONLY, WRITE_DESTRUCTIVE
 from src.common.connection import RedisConnectionManager
 from src.common.server import mcp
+from src.common.validation import check_expiration
 
 
 def _decode_or_describe(data: bytes) -> str:
@@ -43,6 +44,9 @@ async def hset(
     Returns:
         A success message or an error message.
     """
+    if error := check_expiration(expire_seconds, "expire_seconds"):
+        return error
+
     try:
         r = RedisConnectionManager.get_connection()
         r.hset(name, key, str(value))

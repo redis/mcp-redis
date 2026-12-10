@@ -10,6 +10,7 @@ from src.common.annotations import (
 )
 from src.common.connection import RedisConnectionManager
 from src.common.server import mcp
+from src.common.validation import check_expiration
 
 
 # Destructive through `expire`: the optional TTL lands on the whole list,
@@ -30,6 +31,9 @@ async def lpush(
     Returns:
         A string confirming the push, including the new list length.
     """
+    if error := check_expiration(expire, "expire"):
+        return error
+
     values = value if isinstance(value, list) else [value]
     if not values:
         return f"Error pushing value to list '{name}': no values provided."
@@ -61,6 +65,9 @@ async def rpush(
     Returns:
         A string confirming the push, including the new list length.
     """
+    if error := check_expiration(expire, "expire"):
+        return error
+
     values = value if isinstance(value, list) else [value]
     if not values:
         return f"Error pushing value to list '{name}': no values provided."
