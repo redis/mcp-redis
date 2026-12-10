@@ -72,6 +72,14 @@ async def expire(name: str, expire_seconds: int) -> str:
     Returns:
         A success message or an error message.
     """
+    # Redis deletes the key at once for a timeout of 0 or less, so the
+    # success message below would be wrong. Removing a key is `delete`'s job.
+    if expire_seconds <= 0:
+        return (
+            f"expire_seconds must be positive (got {expire_seconds}): Redis would "
+            f"delete '{name}' at once. Use delete to remove a key."
+        )
+
     try:
         r = RedisConnectionManager.get_connection()
         success = r.expire(name, expire_seconds)

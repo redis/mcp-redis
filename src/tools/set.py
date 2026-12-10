@@ -8,6 +8,7 @@ from src.common.annotations import (
 )
 from src.common.connection import RedisConnectionManager
 from src.common.server import mcp
+from src.common.validation import check_expiration
 
 
 # Destructive through `expire`: adding a member is additive, but the optional
@@ -24,6 +25,9 @@ async def sadd(name: str, value: str, expire_seconds: Optional[int] = None) -> s
     Returns:
         A success message or an error message.
     """
+    if error := check_expiration(expire_seconds, "expire_seconds"):
+        return error
+
     try:
         r = RedisConnectionManager.get_connection()
         r.sadd(name, value)

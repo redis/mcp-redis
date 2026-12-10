@@ -5,6 +5,7 @@ from redis.exceptions import RedisError
 from src.common.annotations import READ_ONLY, WRITE_DESTRUCTIVE
 from src.common.connection import RedisConnectionManager
 from src.common.server import mcp
+from src.common.validation import check_expiration
 
 
 @mcp.tool(annotations=WRITE_DESTRUCTIVE)
@@ -25,6 +26,9 @@ async def json_set(
     Returns:
         A success message or an error message.
     """
+    if error := check_expiration(expire_seconds, "expire_seconds"):
+        return error
+
     # Try to parse the value as JSON, if it fails, treat it as a plain string
     try:
         parsed_value = json.loads(value)

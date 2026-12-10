@@ -11,6 +11,7 @@ from src.common.annotations import (
 )
 from src.common.connection import RedisConnectionManager
 from src.common.server import mcp
+from src.common.validation import check_expiration
 
 
 # Destructive through `expire`: appending an entry is additive, but the
@@ -29,6 +30,9 @@ async def xadd(
     Returns:
         str: The ID of the added entry or an error message.
     """
+    if error := check_expiration(expiration, "expiration"):
+        return error
+
     try:
         r = RedisConnectionManager.get_connection()
         entry_id = r.xadd(key, fields)

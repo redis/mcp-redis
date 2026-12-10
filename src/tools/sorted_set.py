@@ -8,6 +8,7 @@ from src.common.annotations import (
 )
 from src.common.connection import RedisConnectionManager
 from src.common.server import mcp
+from src.common.validation import check_expiration
 
 
 # Destructive twice over: ZADD replaces the score of a member that already
@@ -27,6 +28,9 @@ async def zadd(
     Returns:
         str: Confirmation message or an error message.
     """
+    if error := check_expiration(expiration, "expiration"):
+        return error
+
     try:
         r = RedisConnectionManager.get_connection()
         r.zadd(key, {member: score})
