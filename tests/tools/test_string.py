@@ -89,6 +89,21 @@ class TestStringOperations:
         assert "Key nonexistent_key does not exist" in result
 
     @pytest.mark.asyncio
+    async def test_get_binary_value(self, mock_redis_connection_manager):
+        """Reading a binary value returns a placeholder, not an exception."""
+        mock_redis = mock_redis_connection_manager
+        blob = b"\xcd\xcc\xcc\x3d"
+        # First call decodes and fails, second one returns the raw bytes.
+        mock_redis.get.side_effect = [
+            UnicodeDecodeError("utf-8", blob, 0, 1, "invalid continuation byte"),
+            blob,
+        ]
+
+        result = await get("vector_key")
+
+        assert result == "<binary value: 4 bytes>"
+
+    @pytest.mark.asyncio
     async def test_get_redis_error(self, mock_redis_connection_manager):
         """Test string get operation with Redis error."""
         mock_redis = mock_redis_connection_manager
