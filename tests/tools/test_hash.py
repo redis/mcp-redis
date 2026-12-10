@@ -139,6 +139,54 @@ class TestHashOperations:
         assert result == {"field1": "value1", "field2": "value2"}
 
     @pytest.mark.asyncio
+    async def test_hgetall_with_binary_value(self, mock_redis_connection_manager):
+        """A vector field must not make the other fields of the hash unreadable."""
+        mock_redis = mock_redis_connection_manager
+        blob = np.array([0.1], dtype=np.float32).tobytes()
+        # First call decodes and fails, second one returns the raw bytes.
+        mock_redis.hgetall.side_effect = [
+            UnicodeDecodeError("utf-8", blob, 0, 1, "invalid continuation byte"),
+            {b"title": b"doc", b"vector": blob},
+        ]
+
+        result = await hgetall("doc:1")
+
+        assert result == {"title": "doc", "vector": "<binary value: 4 bytes>"}
+
+    @pytest.mark.asyncio
+    async def test_hgetall_binary_field_names_of_same_length(
+        self, mock_redis_connection_manager
+    ):
+        """Non-UTF-8 field names of equal length must not collapse into one key."""
+        mock_redis = mock_redis_connection_manager
+        mock_redis.hgetall.side_effect = [
+            UnicodeDecodeError("utf-8", b"\xff\xfe", 0, 1, "invalid start byte"),
+            {b"\xff\xfe": b"a", b"\xfd\xfc": b"b", b"name": b"x"},
+        ]
+
+        result = await hgetall("h")
+
+        assert result == {
+            "<binary field: fffe>": "a",
+            "<binary field: fdfc>": "b",
+            "name": "x",
+        }
+
+    @pytest.mark.asyncio
+    async def test_hget_binary_value(self, mock_redis_connection_manager):
+        """Reading a vector field with hget returns a placeholder, not an exception."""
+        mock_redis = mock_redis_connection_manager
+        blob = np.array([0.1], dtype=np.float32).tobytes()
+        mock_redis.hget.side_effect = [
+            UnicodeDecodeError("utf-8", blob, 0, 1, "invalid continuation byte"),
+            blob,
+        ]
+
+        result = await hget("doc:1", "vector")
+
+        assert result == "<binary value: 4 bytes>"
+
+    @pytest.mark.asyncio
     async def test_hgetall_empty_hash(self, mock_redis_connection_manager):
         """Test hash get all operation on empty hash."""
         mock_redis = mock_redis_connection_manager
