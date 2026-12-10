@@ -178,43 +178,44 @@ def cli(
 
     if url and url.strip() and url.strip() != "${REDIS_URL}":
         try:
-            uri_config = parse_redis_uri(url)
-            set_redis_config_from_cli(uri_config)
+            config = parse_redis_uri(url)
         except ValueError as e:
             click.echo(f"Error parsing Redis URI: {e}", err=True)
             sys.exit(1)
     else:
-        # Set individual Redis parameters
-        # Only forward options that were actually given, so that REDIS_* env
-        # values are not overridden by CLI defaults.
         config = {}
 
-        if host is not None:
-            config["host"] = host
-        if port is not None:
-            config["port"] = port
-        if db is not None:
-            config["db"] = db
-        if ssl:
-            config["ssl"] = ssl
-        if cluster_mode:
-            config["cluster_mode"] = cluster_mode
-        if username:
-            config["username"] = username
-        if password:
-            config["password"] = password
-        if ssl_ca_path:
-            config["ssl_ca_path"] = ssl_ca_path
-        if ssl_keyfile:
-            config["ssl_keyfile"] = ssl_keyfile
-        if ssl_certfile:
-            config["ssl_certfile"] = ssl_certfile
-        if ssl_cert_reqs:
-            config["ssl_cert_reqs"] = ssl_cert_reqs
-        if ssl_ca_certs:
-            config["ssl_ca_certs"] = ssl_ca_certs
+    # Forward only options that were actually given, and only for keys the
+    # URI did not already set. A redis:// or rediss:// URI always carries
+    # host, port, db and ssl, so those stay as parsed. cluster_mode is never
+    # part of the URI, and an ssl_* flag applies when the query omitted it.
+    # Click defaults stay unset, so REDIS_* stands when there is no URI.
+    if host is not None:
+        config.setdefault("host", host)
+    if port is not None:
+        config.setdefault("port", port)
+    if db is not None:
+        config.setdefault("db", db)
+    if ssl:
+        config.setdefault("ssl", ssl)
+    if cluster_mode:
+        config.setdefault("cluster_mode", cluster_mode)
+    if username:
+        config.setdefault("username", username)
+    if password:
+        config.setdefault("password", password)
+    if ssl_ca_path:
+        config.setdefault("ssl_ca_path", ssl_ca_path)
+    if ssl_keyfile:
+        config.setdefault("ssl_keyfile", ssl_keyfile)
+    if ssl_certfile:
+        config.setdefault("ssl_certfile", ssl_certfile)
+    if ssl_cert_reqs:
+        config.setdefault("ssl_cert_reqs", ssl_cert_reqs)
+    if ssl_ca_certs:
+        config.setdefault("ssl_ca_certs", ssl_ca_certs)
 
-        set_redis_config_from_cli(config)
+    set_redis_config_from_cli(config)
 
     # Handle MCP transport configuration
     # Only forward options that were actually given, so that MCP_* env values

@@ -406,6 +406,56 @@ class TestCLI:
         assert call_args["host"] == "uri-host"
         assert call_args["port"] == 9999
 
+    @patch("src.main.set_redis_config_from_cli")
+    @patch("src.main.RedisMCPServer")
+    def test_url_flags_cluster_mode_and_missing_ssl(
+        self, mock_server_class, mock_set_config
+    ):
+        """--cluster-mode and an ssl_* key absent from the URI are applied."""
+        mock_server = Mock()
+        mock_server_class.return_value = mock_server
+
+        result = self.runner.invoke(
+            cli,
+            [
+                "--url",
+                "redis://uri-host:9999/0",
+                "--cluster-mode",
+                "--ssl-ca-certs",
+                "/from/flag.pem",
+            ],
+        )
+
+        assert result.exit_code == 0
+        call_args = mock_set_config.call_args[0][0]
+        assert call_args["host"] == "uri-host"
+        assert call_args["port"] == 9999
+        assert call_args["db"] == 0
+        assert call_args["ssl"] is False
+        assert call_args["cluster_mode"] is True
+        assert call_args["ssl_ca_certs"] == "/from/flag.pem"
+
+    @patch("src.main.set_redis_config_from_cli")
+    @patch("src.main.RedisMCPServer")
+    def test_url_flags_omitted_keep_uri(self, mock_server_class, mock_set_config):
+        """Click defaults must not clear values parsed from --url."""
+        mock_server = Mock()
+        mock_server_class.return_value = mock_server
+
+        result = self.runner.invoke(
+            cli, ["--url", "rediss://db.example:6380/2?ssl_cert_reqs=optional"]
+        )
+
+        assert result.exit_code == 0
+        call_args = mock_set_config.call_args[0][0]
+        assert call_args["host"] == "db.example"
+        assert call_args["port"] == 6380
+        assert call_args["db"] == 2
+        assert call_args["ssl"] is True
+        assert call_args["ssl_cert_reqs"] == "optional"
+        assert "cluster_mode" not in call_args
+        assert "ssl_ca_certs" not in call_args
+
 
 class TestCLIDefaultsDoNotOverrideEnv:
     """CLI options that are not passed must not override REDIS_* env config (#156)."""
