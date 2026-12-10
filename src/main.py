@@ -178,43 +178,41 @@ def cli(
 
     if url and url.strip() and url.strip() != "${REDIS_URL}":
         try:
-            uri_config = parse_redis_uri(url)
-            set_redis_config_from_cli(uri_config)
+            config = parse_redis_uri(url)
         except ValueError as e:
             click.echo(f"Error parsing Redis URI: {e}", err=True)
             sys.exit(1)
     else:
-        # Set individual Redis parameters
-        # Only forward options that were actually given, so that REDIS_* env
-        # values are not overridden by CLI defaults.
         config = {}
 
-        if host is not None:
-            config["host"] = host
-        if port is not None:
-            config["port"] = port
-        if db is not None:
-            config["db"] = db
-        if ssl:
-            config["ssl"] = ssl
-        if cluster_mode:
-            config["cluster_mode"] = cluster_mode
-        if username:
-            config["username"] = username
-        if password:
-            config["password"] = password
-        if ssl_ca_path:
-            config["ssl_ca_path"] = ssl_ca_path
-        if ssl_keyfile:
-            config["ssl_keyfile"] = ssl_keyfile
-        if ssl_certfile:
-            config["ssl_certfile"] = ssl_certfile
-        if ssl_cert_reqs:
-            config["ssl_cert_reqs"] = ssl_cert_reqs
-        if ssl_ca_certs:
-            config["ssl_ca_certs"] = ssl_ca_certs
+    # Only forward options that were actually given. Click defaults must not
+    # override a value taken from --url (ssl on rediss://) or from REDIS_*.
+    if host is not None:
+        config["host"] = host
+    if port is not None:
+        config["port"] = port
+    if db is not None:
+        config["db"] = db
+    if ssl:
+        config["ssl"] = ssl
+    if cluster_mode:
+        config["cluster_mode"] = cluster_mode
+    if username:
+        config["username"] = username
+    if password:
+        config["password"] = password
+    if ssl_ca_path:
+        config["ssl_ca_path"] = ssl_ca_path
+    if ssl_keyfile:
+        config["ssl_keyfile"] = ssl_keyfile
+    if ssl_certfile:
+        config["ssl_certfile"] = ssl_certfile
+    if ssl_cert_reqs:
+        config["ssl_cert_reqs"] = ssl_cert_reqs
+    if ssl_ca_certs:
+        config["ssl_ca_certs"] = ssl_ca_certs
 
-        set_redis_config_from_cli(config)
+    set_redis_config_from_cli(config)
 
     # Handle MCP transport configuration
     # Only forward options that were actually given, so that MCP_* env values
