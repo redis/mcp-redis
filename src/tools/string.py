@@ -7,6 +7,7 @@ from redis import Redis
 from src.common.annotations import READ_ONLY, WRITE_DESTRUCTIVE
 from src.common.connection import RedisConnectionManager
 from src.common.server import mcp
+from src.tools.hash import _decode_or_describe
 
 
 # Destructive: SET replaces whatever the key already held.
@@ -58,11 +59,17 @@ async def get(key: str) -> Union[str, bytes]:
         key (str): The key to retrieve.
 
     Returns:
-        str, bytes: The stored value or an error message.
+        str, bytes: The stored value or an error message. A value that is not
+        UTF-8 text (such as a stored vector) is described by its size instead.
     """
     try:
         r: Redis = RedisConnectionManager.get_connection()
-        value = r.get(key)
+        try:
+            value = r.get(key)
+        except UnicodeDecodeError:
+            raw = RedisConnectionManager.get_connection(decode_responses=False)
+            data = raw.get(key)
+            value = _decode_or_describe(data) if data is not None else None
 
         if value is None:
             return f"Key {key} does not exist"
