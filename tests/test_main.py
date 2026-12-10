@@ -376,10 +376,14 @@ class TestCLI:
                 # These should be the default values or explicitly set values
                 assert isinstance(value, (str, int, bool))
 
+    @patch("src.main.parse_redis_uri")
     @patch("src.main.set_redis_config_from_cli")
     @patch("src.main.RedisMCPServer")
-    def test_url_flags_explicit_overlay(self, mock_server_class, mock_set_config):
-        """Options actually passed on the CLI override the same fields from --url."""
+    def test_cli_url_overrides_individual_params(
+        self, mock_server_class, mock_set_config, mock_parse_uri
+    ):
+        """Test that --url parameter takes precedence over individual parameters."""
+        mock_parse_uri.return_value = {"host": "uri-host", "port": 9999}
         mock_server = Mock()
         mock_server_class.return_value = mock_server
 
@@ -387,28 +391,49 @@ class TestCLI:
             cli,
             [
                 "--url",
-                "redis://uri-host:9999/0?ssl_ca_certs=/from/uri.pem",
+                "redis://uri-host:9999/0",
                 "--host",
                 "individual-host",
                 "--port",
                 "6379",
+            ],
+        )
+
+        assert result.exit_code == 0
+        mock_parse_uri.assert_called_once_with("redis://uri-host:9999/0")
+        # Should use URI config, not individual parameters
+        call_args = mock_set_config.call_args[0][0]
+        assert call_args["host"] == "uri-host"
+        assert call_args["port"] == 9999
+
+    @patch("src.main.set_redis_config_from_cli")
+    @patch("src.main.RedisMCPServer")
+    def test_url_flags_cluster_mode_and_missing_ssl(
+        self, mock_server_class, mock_set_config
+    ):
+        """--cluster-mode and an ssl_* key absent from the URI are applied."""
+        mock_server = Mock()
+        mock_server_class.return_value = mock_server
+
+        result = self.runner.invoke(
+            cli,
+            [
+                "--url",
+                "redis://uri-host:9999/0",
                 "--cluster-mode",
                 "--ssl-ca-certs",
                 "/from/flag.pem",
-                "--ssl-cert-reqs",
-                "optional",
             ],
         )
 
         assert result.exit_code == 0
         call_args = mock_set_config.call_args[0][0]
-        assert call_args.get("cluster_mode") is True
-        assert call_args.get("ssl_ca_certs") == "/from/flag.pem"
-        assert call_args.get("ssl_cert_reqs") == "optional"
-        assert call_args["host"] == "individual-host"
-        assert call_args["port"] == 6379
+        assert call_args["host"] == "uri-host"
+        assert call_args["port"] == 9999
         assert call_args["db"] == 0
         assert call_args["ssl"] is False
+        assert call_args["cluster_mode"] is True
+        assert call_args["ssl_ca_certs"] == "/from/flag.pem"
 
     @patch("src.main.set_redis_config_from_cli")
     @patch("src.main.RedisMCPServer")

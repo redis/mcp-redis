@@ -185,32 +185,35 @@ def cli(
     else:
         config = {}
 
-    # Only forward options that were actually given. Click defaults must not
-    # override a value taken from --url (ssl on rediss://) or from REDIS_*.
+    # Forward only options that were actually given, and only for keys the
+    # URI did not already set. A redis:// or rediss:// URI always carries
+    # host, port, db and ssl, so those stay as parsed. cluster_mode is never
+    # part of the URI, and an ssl_* flag applies when the query omitted it.
+    # Click defaults stay unset, so REDIS_* stands when there is no URI.
     if host is not None:
-        config["host"] = host
+        config.setdefault("host", host)
     if port is not None:
-        config["port"] = port
+        config.setdefault("port", port)
     if db is not None:
-        config["db"] = db
+        config.setdefault("db", db)
     if ssl:
-        config["ssl"] = ssl
+        config.setdefault("ssl", ssl)
     if cluster_mode:
-        config["cluster_mode"] = cluster_mode
+        config.setdefault("cluster_mode", cluster_mode)
     if username:
-        config["username"] = username
+        config.setdefault("username", username)
     if password:
-        config["password"] = password
+        config.setdefault("password", password)
     if ssl_ca_path:
-        config["ssl_ca_path"] = ssl_ca_path
+        config.setdefault("ssl_ca_path", ssl_ca_path)
     if ssl_keyfile:
-        config["ssl_keyfile"] = ssl_keyfile
+        config.setdefault("ssl_keyfile", ssl_keyfile)
     if ssl_certfile:
-        config["ssl_certfile"] = ssl_certfile
+        config.setdefault("ssl_certfile", ssl_certfile)
     if ssl_cert_reqs:
-        config["ssl_cert_reqs"] = ssl_cert_reqs
+        config.setdefault("ssl_cert_reqs", ssl_cert_reqs)
     if ssl_ca_certs:
-        config["ssl_ca_certs"] = ssl_ca_certs
+        config.setdefault("ssl_ca_certs", ssl_ca_certs)
 
     set_redis_config_from_cli(config)
 
