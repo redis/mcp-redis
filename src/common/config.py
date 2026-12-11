@@ -1,3 +1,4 @@
+import ipaddress
 import os
 import urllib.parse
 from typing import Optional
@@ -98,6 +99,12 @@ MCP_CFG = {
     "http_port": int(os.getenv("MCP_HTTP_PORT", 8000)),
     # Bearer token clients must send, required unless bound to loopback
     "http_auth_token": os.getenv("MCP_HTTP_AUTH_TOKEN"),
+    # JWT validation, the alternative to the shared token
+    "http_auth_issuer": os.getenv("MCP_HTTP_AUTH_ISSUER"),
+    "http_auth_audience": os.getenv("MCP_HTTP_AUTH_AUDIENCE"),
+    "http_auth_required_scopes": os.getenv("MCP_HTTP_AUTH_REQUIRED_SCOPES"),
+    "http_auth_jwks_url": os.getenv("MCP_HTTP_AUTH_JWKS_URL"),
+    "http_auth_resource_url": os.getenv("MCP_HTTP_AUTH_RESOURCE_URL"),
 }
 
 # ConvAI API configuration
@@ -215,6 +222,90 @@ def parse_http_auth_token(token: Optional[str]) -> Optional[str]:
             "Set it to the token clients must send, or unset it."
         )
     return token
+
+
+JWT_AUTH_SETTINGS = (
+    "issuer",
+    "audience",
+    "required_scopes",
+    "jwks_url",
+    "resource_url",
+)
+
+
+def _is_http_url(value: str) -> bool:
+    parsed = urllib.parse.urlparse(value)
+    return parsed.scheme in ("http", "https") and bool(parsed.netloc)
+
+
+def is_secure_url(value: str) -> bool:
+    """Whether what is fetched from this URL can be trusted to come from it.
+
+    That takes HTTPS. Plain HTTP is allowed to this machine only, where there
+    is no network in between, so that a local identity provider can be used.
+    """
+    parsed = urllib.parse.urlparse(value)
+    if parsed.scheme == "https":
+        return bool(parsed.netloc)
+    if parsed.scheme != "http" or not parsed.hostname:
+        return False
+    if parsed.hostname == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(parsed.hostname).is_loopback
+    except ValueError:
+        return False
+
+
+def parse_http_jwt_auth(config: dict) -> Optional[dict]:
+    """Return the JWT validation settings of the streamable-http transport.
+
+    `config` is `MCP_CFG`. Returns None when no MCP_HTTP_AUTH_* setting other
+    than the shared token is given, meaning JWTs are not validated.
+
+    Raises:
+        ValueError: if some settings are given but they do not add up to a
+            working check. A blank issuer is the case that matters most: it is
+            what an unset shell variable expands to, and reading it as "off"
+            would start a server that was meant to validate tokens without it.
+    """
+    auth = {name: config.get(f"http_auth_{name}") for name in JWT_AUTH_SETTINGS}
+    if all(value is None for value in auth.values()):
+        return None
+
+    auth = {name: (value or "").strip() for name, value in auth.items()}
+
+    for name in ("issuer", "audience"):
+        if not auth[name]:
+            raise ValueError(
+                f"MCP_HTTP_AUTH_{name.upper()} is required to validate JWTs. Set it, "
+                "or unset MCP_HTTP_AUTH_ISSUER, MCP_HTTP_AUTH_AUDIENCE, "
+                "MCP_HTTP_AUTH_REQUIRED_SCOPES, MCP_HTTP_AUTH_JWKS_URL and "
+                "MCP_HTTP_AUTH_RESOURCE_URL."
+            )
+
+    # The signing keys are what tokens are trusted by, so the issuer and the
+    # key URL must not be reachable over plain HTTP, where they can be replaced.
+    for name in ("issuer", "jwks_url"):
+        if auth[name] and not is_secure_url(auth[name]):
+            raise ValueError(
+                f"MCP_HTTP_AUTH_{name.upper()} must be an https URL (http is "
+                f"allowed for a loopback address only), got {auth[name]!r}"
+            )
+
+    if auth["resource_url"] and not _is_http_url(auth["resource_url"]):
+        raise ValueError(
+            "MCP_HTTP_AUTH_RESOURCE_URL must be an http(s) URL, "
+            f"got {auth['resource_url']!r}"
+        )
+
+    return {
+        "issuer": auth["issuer"],
+        "audience": auth["audience"],
+        "required_scopes": auth["required_scopes"].replace(",", " ").split(),
+        "jwks_url": auth["jwks_url"] or None,
+        "resource_url": auth["resource_url"] or None,
+    }
 
 
 def set_entraid_config_from_cli(config: dict):

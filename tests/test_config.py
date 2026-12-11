@@ -359,6 +359,131 @@ class TestParseHTTPAuthToken:
             cfg.parse_http_auth_token(blank)
 
 
+def _jwt_settings(**settings):
+    """A configuration with only the given JWT validation settings."""
+    return {f"http_auth_{name}": settings.get(name) for name in cfg.JWT_AUTH_SETTINGS}
+
+
+class TestParseHTTPJWTAuth:
+    """Test cases for parse_http_jwt_auth function."""
+
+    def test_off_when_nothing_is_set(self):
+        assert cfg.parse_http_jwt_auth(_jwt_settings()) is None
+
+    def test_the_shared_token_does_not_turn_it_on(self):
+        config = {**_jwt_settings(), "http_auth_token": "s3cret"}
+
+        assert cfg.parse_http_jwt_auth(config) is None
+
+    def test_issuer_and_audience(self):
+        config = _jwt_settings(
+            issuer="https://issuer.example.com", audience="api://redis-mcp"
+        )
+
+        assert cfg.parse_http_jwt_auth(config) == {
+            "issuer": "https://issuer.example.com",
+            "audience": "api://redis-mcp",
+            "required_scopes": [],
+            "jwks_url": None,
+            "resource_url": None,
+        }
+
+    def test_all_settings(self):
+        config = _jwt_settings(
+            issuer=" https://issuer.example.com ",
+            audience="api://redis-mcp",
+            required_scopes="redis.read, redis.write",
+            jwks_url="https://issuer.example.com/keys",
+            resource_url="https://redis-mcp.example.com/mcp",
+        )
+
+        assert cfg.parse_http_jwt_auth(config) == {
+            "issuer": "https://issuer.example.com",
+            "audience": "api://redis-mcp",
+            "required_scopes": ["redis.read", "redis.write"],
+            "jwks_url": "https://issuer.example.com/keys",
+            "resource_url": "https://redis-mcp.example.com/mcp",
+        }
+
+    @pytest.mark.parametrize(
+        "settings, missing",
+        [
+            ({"issuer": "https://issuer.example.com"}, "MCP_HTTP_AUTH_AUDIENCE"),
+            ({"audience": "api://redis-mcp"}, "MCP_HTTP_AUTH_ISSUER"),
+            ({"required_scopes": "redis.read"}, "MCP_HTTP_AUTH_ISSUER"),
+            ({"issuer": "", "audience": "api://redis-mcp"}, "MCP_HTTP_AUTH_ISSUER"),
+            (
+                {"issuer": "https://issuer.example.com", "audience": " "},
+                "MCP_HTTP_AUTH_AUDIENCE",
+            ),
+        ],
+        ids=[
+            "issuer only",
+            "audience only",
+            "scopes only",
+            "blank issuer",
+            "blank audience",
+        ],
+    )
+    def test_incomplete_settings_are_an_error(self, settings, missing):
+        """A half-configured check must stop the start, not run without one."""
+        with pytest.raises(ValueError, match=f"{missing} is required"):
+            cfg.parse_http_jwt_auth(_jwt_settings(**settings))
+
+    @pytest.mark.parametrize("name", ["issuer", "jwks_url", "resource_url"])
+    def test_urls_must_be_http(self, name):
+        settings = {
+            "issuer": "https://issuer.example.com",
+            "audience": "api://redis-mcp",
+            name: "file:///etc/passwd",
+        }
+
+        with pytest.raises(ValueError, match=f"MCP_HTTP_AUTH_{name.upper()} must be"):
+            cfg.parse_http_jwt_auth(_jwt_settings(**settings))
+
+    @pytest.mark.parametrize("name", ["issuer", "jwks_url"])
+    @pytest.mark.parametrize(
+        "url",
+        ["http://issuer.example.com", "http://10.0.0.5:8080", "http://keycloak"],
+    )
+    def test_issuer_and_key_url_must_be_https(self, name, url):
+        settings = {
+            "issuer": "https://issuer.example.com",
+            "audience": "api://redis-mcp",
+            name: url,
+        }
+
+        with pytest.raises(
+            ValueError, match=f"MCP_HTTP_AUTH_{name.upper()} must be an https URL"
+        ):
+            cfg.parse_http_jwt_auth(_jwt_settings(**settings))
+
+    @pytest.mark.parametrize("name", ["issuer", "jwks_url"])
+    @pytest.mark.parametrize(
+        "url",
+        ["http://127.0.0.1:8080", "http://localhost:8080", "http://[::1]:8080"],
+    )
+    def test_http_is_allowed_on_loopback(self, name, url):
+        settings = {
+            "issuer": "https://issuer.example.com",
+            "audience": "api://redis-mcp",
+            name: url,
+        }
+
+        assert cfg.parse_http_jwt_auth(_jwt_settings(**settings))[name] == url
+
+    def test_resource_url_may_be_http(self):
+        config = _jwt_settings(
+            issuer="https://issuer.example.com",
+            audience="api://redis-mcp",
+            resource_url="http://redis-mcp.internal/mcp",
+        )
+
+        auth = cfg.parse_http_jwt_auth(config)
+
+        assert auth["resource_url"] == "http://redis-mcp.internal/mcp"
+
+
 @patch.dict(os.environ, {}, clear=True)
 class TestMCPConfigDefaults:
     """Test cases for MCP_CFG default values."""
