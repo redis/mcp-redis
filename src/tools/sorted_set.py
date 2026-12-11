@@ -9,6 +9,7 @@ from src.common.annotations import (
 from src.common.connection import RedisConnectionManager
 from src.common.server import mcp
 from src.common.validation import check_expiration
+from src.tools.hash import _decode_or_describe
 
 
 # Destructive twice over: ZADD replaces the score of a member that already
@@ -55,10 +56,19 @@ async def zrange(key: str, start: int, end: int, with_scores: bool = False) -> s
 
     Returns:
         str: The sorted set members in the given range or an error message.
+        A member that is not UTF-8 text is described by its size instead.
     """
     try:
         r = RedisConnectionManager.get_connection()
-        members = r.zrange(key, start, end, withscores=with_scores)
+        try:
+            members = r.zrange(key, start, end, withscores=with_scores)
+        except UnicodeDecodeError:
+            raw = RedisConnectionManager.get_connection(decode_responses=False)
+            raw_members = raw.zrange(key, start, end, withscores=with_scores)
+            if with_scores:
+                members = [(_decode_or_describe(m), s) for m, s in raw_members]
+            else:
+                members = [_decode_or_describe(m) for m in raw_members]
         return (
             str(members) if members else f"Sorted set {key} is empty or does not exist"
         )
