@@ -97,6 +97,34 @@ class TestSortedSetOperations:
         assert result == "[('member1', 1.0), ('member2', 2.0), ('member3', 3.0)]"
 
     @pytest.mark.asyncio
+    async def test_zrange_binary_member(self, mock_redis_connection_manager):
+        """A member that is not UTF-8 is described by its size."""
+        mock_redis = mock_redis_connection_manager
+        mock_redis.zrange.side_effect = [
+            UnicodeDecodeError("utf-8", b"\x80", 0, 1, "invalid start byte"),
+            [b"text", b"\x80\x04\xff"],
+        ]
+
+        result = await zrange("test_zset", 0, -1)
+
+        assert result == "['text', '<binary value: 3 bytes>']"
+
+    @pytest.mark.asyncio
+    async def test_zrange_binary_member_with_scores(
+        self, mock_redis_connection_manager
+    ):
+        """Scores are kept when a member is described by its size."""
+        mock_redis = mock_redis_connection_manager
+        mock_redis.zrange.side_effect = [
+            UnicodeDecodeError("utf-8", b"\x80", 0, 1, "invalid start byte"),
+            [(b"text", 1.0), (b"\x80\x04\xff", 2.5)],
+        ]
+
+        result = await zrange("test_zset", 0, -1, True)
+
+        assert result == "[('text', 1.0), ('<binary value: 3 bytes>', 2.5)]"
+
+    @pytest.mark.asyncio
     async def test_zrange_default_parameters(self, mock_redis_connection_manager):
         """Test sorted set range operation with default parameters."""
         mock_redis = mock_redis_connection_manager
