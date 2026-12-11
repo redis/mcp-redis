@@ -100,6 +100,26 @@ class TestStreamOperations:
         assert result == str(mock_entries)
 
     @pytest.mark.asyncio
+    async def test_xrange_binary_value(self, mock_redis_connection_manager):
+        """A field value that is not UTF-8 is described by its size."""
+        mock_redis = mock_redis_connection_manager
+        mock_redis.xrange.side_effect = [
+            UnicodeDecodeError("utf-8", b"\x80", 0, 1, "invalid start byte"),
+            [(b"1234567890123-0", {b"text": b"hello", b"vec": b"\x80\x04\xff"})],
+        ]
+
+        result = await xrange("test_stream")
+
+        assert result == str(
+            [
+                (
+                    "1234567890123-0",
+                    {"text": "hello", "vec": "<binary value: 3 bytes>"},
+                )
+            ]
+        )
+
+    @pytest.mark.asyncio
     async def test_xrange_with_custom_count(self, mock_redis_connection_manager):
         """Test stream range operation with custom count."""
         mock_redis = mock_redis_connection_manager
