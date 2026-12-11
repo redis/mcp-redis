@@ -12,6 +12,7 @@ from src.common.annotations import (
 from src.common.connection import RedisConnectionManager
 from src.common.server import mcp
 from src.common.validation import check_expiration
+from src.tools.hash import _decode_or_describe, _decode_or_describe_name
 
 
 # Destructive through `expire`: appending an entry is additive, but the
@@ -54,11 +55,25 @@ async def xrange(key: str, count: int = 1) -> str:
         count (int, optional): Number of entries to retrieve.
 
     Returns:
-        str: The retrieved stream entries or an error message.
+        str: The retrieved stream entries or an error message. A field value
+        that is not UTF-8 text is described by its size instead.
     """
     try:
         r = RedisConnectionManager.get_connection()
-        entries = r.xrange(key, count=count)
+        try:
+            entries = r.xrange(key, count=count)
+        except UnicodeDecodeError:
+            raw = RedisConnectionManager.get_connection(decode_responses=False)
+            entries = [
+                (
+                    entry_id.decode("utf-8"),
+                    {
+                        _decode_or_describe_name(k): _decode_or_describe(v)
+                        for k, v in fields.items()
+                    },
+                )
+                for entry_id, fields in raw.xrange(key, count=count)
+            ]
         return str(entries) if entries else f"Stream {key} is empty or does not exist"
     except RedisError as e:
         return f"Error reading from stream {key}: {str(e)}"
