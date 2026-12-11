@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 import pytest
 from redis.exceptions import RedisError
 
+from src.common.connection import RedisConnectionManager
 from src.tools.stream import (
     xack,
     xadd,
@@ -380,6 +381,47 @@ class TestStreamOperations:
             "Error reading from stream test_stream with consumer group 'workers': "
             "NOGROUP No such key"
         ) == result
+
+    @pytest.mark.asyncio
+    async def test_xreadgroup_binary_value(self, mock_redis_connection_manager):
+        """A non-UTF-8 field is described by its size, and the entry id comes back.
+
+        Delivery already moved the entry into the pending list, so the read
+        happens once.
+        """
+        mock_redis = mock_redis_connection_manager
+        mock_redis.xreadgroup.return_value = [
+            [
+                b"test_stream",
+                [(b"1234567890123-0", {b"text": b"hello", b"vec": b"\x80\xff"})],
+            ]
+        ]
+
+        result = await xreadgroup("test_stream", "workers", "consumer-1")
+
+        assert result == str(
+            [
+                (
+                    "test_stream",
+                    [
+                        (
+                            "1234567890123-0",
+                            {"text": "hello", "vec": "<binary value: 2 bytes>"},
+                        )
+                    ],
+                )
+            ]
+        )
+        mock_redis.xreadgroup.assert_called_once_with(
+            "workers",
+            "consumer-1",
+            {"test_stream": ">"},
+            count=1,
+            block=None,
+        )
+        RedisConnectionManager.get_connection.assert_called_once_with(
+            decode_responses=False
+        )
 
     @pytest.mark.asyncio
     async def test_xack_success(self, mock_redis_connection_manager):
