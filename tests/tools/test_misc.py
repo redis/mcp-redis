@@ -374,3 +374,53 @@ async def test_search_redis_documents_timeout(monkeypatch):
     assert result["error"] == (
         f"Docs search request timed out after {misc.DOCS_SEARCH_TIMEOUT_SECONDS} seconds"
     )
+
+
+def _clients_for_binary_key():
+    """A decoding client that fails on a non-UTF-8 key, and a raw one that returns bytes."""
+    decoding = MagicMock()
+    decoding.scan.side_effect = UnicodeDecodeError(
+        "utf-8", b"\x80", 0, 1, "invalid start byte"
+    )
+    decoding.scan_iter.side_effect = UnicodeDecodeError(
+        "utf-8", b"\x80", 0, 1, "invalid start byte"
+    )
+    raw = MagicMock()
+    raw.scan.return_value = (0, [b"plain", b"bin:\x80\xff"])
+    raw.scan_iter.return_value = iter([b"plain", b"bin:\x80\xff"])
+
+    def get_connection(decode_responses=True):
+        return decoding if decode_responses else raw
+
+    return get_connection
+
+
+@pytest.mark.asyncio
+async def test_scan_keys_binary_key_name():
+    """A key name that is not UTF-8 is returned in a unique hex form."""
+    with patch.object(
+        misc.RedisConnectionManager,
+        "get_connection",
+        side_effect=_clients_for_binary_key(),
+    ):
+        result = await misc.scan_keys()
+
+    assert result == {
+        "cursor": 0,
+        "keys": ["plain", "<binary key: 62696e3a80ff>"],
+        "total_scanned": 2,
+        "scan_complete": True,
+    }
+
+
+@pytest.mark.asyncio
+async def test_scan_all_keys_binary_key_name():
+    """scan_all_keys keeps the other keys when one key name is not UTF-8."""
+    with patch.object(
+        misc.RedisConnectionManager,
+        "get_connection",
+        side_effect=_clients_for_binary_key(),
+    ):
+        result = await misc.scan_all_keys()
+
+    assert result == ["plain", "<binary key: 62696e3a80ff>"]

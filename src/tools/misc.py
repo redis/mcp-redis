@@ -126,6 +126,16 @@ async def rename(old_key: str, new_key: str) -> Dict[str, Any]:
         return {"error": str(e)}
 
 
+def _decode_key(key: Union[bytes, str]) -> str:
+    """Decode a key name as UTF-8, or give a key that is not text a unique hex form."""
+    if not isinstance(key, bytes):
+        return key
+    try:
+        return key.decode("utf-8")
+    except UnicodeDecodeError:
+        return f"<binary key: {key.hex()}>"
+
+
 def _encode_cluster_cursor(pending: Dict[str, int]) -> str:
     # Must not be valid JSON: FastMCP would decode it into a dict and reject it
     return base64.urlsafe_b64encode(json.dumps(pending).encode()).decode()
@@ -168,7 +178,9 @@ async def scan_keys(
         Final call: returns cursor=0, scan_complete=True when done
     """
     try:
-        r = RedisConnectionManager.get_connection()
+        # Scan through the raw client: the decoding one raises UnicodeDecodeError
+        # as soon as a batch holds a key name that is not UTF-8.
+        r = RedisConnectionManager.get_connection(decode_responses=False)
 
         if isinstance(cursor, str):
             try:
@@ -229,9 +241,7 @@ async def scan_keys(
                 scan_complete = next_cursor == 0
 
         # Convert bytes to strings if needed
-        decoded_keys = [
-            key.decode("utf-8") if isinstance(key, bytes) else key for key in keys
-        ]
+        decoded_keys = [_decode_key(key) for key in keys]
 
         return {
             "cursor": next_cursor,
@@ -264,13 +274,12 @@ async def scan_all_keys(
         A list of all keys matching the pattern or an error message.
     """
     try:
-        r = RedisConnectionManager.get_connection()
+        # Raw client: the decoding one fails on a key name that is not UTF-8
+        r = RedisConnectionManager.get_connection(decode_responses=False)
 
         # scan_iter handles the cursor, including the per-node cursors in cluster mode
-        # Convert bytes to strings if needed
         all_keys = [
-            key.decode("utf-8") if isinstance(key, bytes) else key
-            for key in r.scan_iter(match=pattern, count=batch_size)
+            _decode_key(key) for key in r.scan_iter(match=pattern, count=batch_size)
         ]
 
         return all_keys
