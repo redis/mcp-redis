@@ -205,12 +205,19 @@ async def get_vector_from_hash(name: str, vector_field: str = "vector"):
         # Retrieve the binary blob stored in the hash
         binary_blob = r.hget(name, vector_field)
 
-        if binary_blob:
-            # Convert the binary blob back to a NumPy array (assuming it's stored as float32)
-            vector_array = np.frombuffer(binary_blob, dtype=np.float32)
-            return vector_array.tolist()
-        else:
+        if binary_blob is None:
             return f"Field '{vector_field}' not found in hash '{name}'."
+
+        itemsize = np.dtype(np.float32).itemsize
+        if len(binary_blob) % itemsize != 0:
+            return (
+                f"Field '{vector_field}' in hash '{name}' is not a valid float32 vector: "
+                f"{len(binary_blob)} bytes is not a multiple of {itemsize}."
+            )
+
+        # Convert the binary blob back to a NumPy array (assuming it's stored as float32)
+        vector_array = np.frombuffer(binary_blob, dtype=np.float32)
+        return vector_array.tolist()
 
     except RedisError as e:
         return f"Error retrieving vector field '{vector_field}' from hash '{name}': {str(e)}"
