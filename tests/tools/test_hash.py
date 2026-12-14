@@ -366,6 +366,33 @@ class TestHashOperations:
         assert "Field 'vector' not found in hash 'test_hash'." in result
 
     @pytest.mark.asyncio
+    async def test_get_vector_from_hash_invalid_length(
+        self, mock_redis_connection_manager
+    ):
+        """A blob whose size is not a multiple of 4 bytes returns an error string."""
+        mock_redis = mock_redis_connection_manager
+        mock_redis.hget.return_value = b"12345"
+
+        result = await get_vector_from_hash("test_hash")
+
+        assert result == (
+            "Field 'vector' in hash 'test_hash' is not a valid float32 vector: "
+            "5 bytes is not a multiple of 4."
+        )
+
+    @pytest.mark.asyncio
+    async def test_get_vector_from_hash_empty_vector(
+        self, mock_redis_connection_manager
+    ):
+        """An empty stored vector is not reported as a missing field."""
+        mock_redis = mock_redis_connection_manager
+        mock_redis.hget.return_value = b""
+
+        result = await get_vector_from_hash("test_hash")
+
+        assert result == []
+
+    @pytest.mark.asyncio
     async def test_get_vector_from_hash_redis_error(
         self, mock_redis_connection_manager
     ):
