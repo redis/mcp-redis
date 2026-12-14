@@ -137,6 +137,48 @@ class TestPubSubOperations:
         assert f"Message published to channel '{pattern_channel}'" in result
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "subscribe_tool, message_type, pattern",
+        [(subscribe, "message", None), (psubscribe, "pmessage", b"events:*")],
+    )
+    async def test_read_messages_binary_payload(
+        self, subscribe_tool, message_type, pattern
+    ):
+        """Binary payloads come back as hex and do not fail the read."""
+        payload = b"\x1f\x8b\x08\x00"
+        mock_redis = Mock()
+        mock_pubsub = Mock()
+        mock_redis.pubsub.return_value = mock_pubsub
+        # The shape redis-py returns with decode_responses=False.
+        mock_pubsub.get_message.side_effect = [
+            {
+                "type": message_type,
+                "pattern": pattern,
+                "channel": b"events:1",
+                "data": payload,
+            },
+            None,
+        ]
+
+        with patch(
+            "src.common.connection.RedisConnectionManager.get_connection",
+            return_value=mock_redis,
+        ) as mock_get_connection:
+            subscription = await subscribe_tool("events:*")
+
+        result = await read_messages(subscription["subscription_id"], timeout_ms=0)
+
+        mock_get_connection.assert_called_once_with(decode_responses=False)
+        assert result["messages"] == [
+            {
+                "type": message_type,
+                "pattern": pattern.decode() if pattern else None,
+                "channel": "events:1",
+                "data": payload.hex(),
+            }
+        ]
+
+    @pytest.mark.asyncio
     async def test_subscribe_success(self, mock_redis_connection_manager):
         """Test successful channel subscribe operation."""
         mock_redis = mock_redis_connection_manager
