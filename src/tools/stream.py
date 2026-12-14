@@ -12,6 +12,7 @@ from src.common.annotations import (
 from src.common.connection import RedisConnectionManager
 from src.common.server import mcp
 from src.common.validation import check_expiration
+from src.tools.hash import _decode_or_describe, _decode_or_describe_name
 
 
 # Destructive through `expire`: appending an entry is additive, but the
@@ -167,6 +168,40 @@ async def xinfo_groups(key: str) -> Any:
         return f"Error listing consumer groups on stream '{key}': {str(e)}"
 
 
+def _utf8(data: str | bytes) -> str:
+    """Decode a stream name or entry id. Both are text."""
+    if isinstance(data, str):
+        return data
+    return data.decode("utf-8")
+
+
+def _decode_group_reply(entries):
+    """Rebuild an XREADGROUP reply as text.
+
+    A field value that is already a str is left as is. One that is not UTF-8
+    is described by its size: the entry stays in the stream, so the bytes
+    themselves are not the only copy.
+    """
+    decoded = []
+    for stream_name, messages in entries:
+        rows = []
+        for entry_id, fields in messages:
+            decoded_fields = {}
+            for name, value in fields.items():
+                field = (
+                    name if isinstance(name, str) else _decode_or_describe_name(name)
+                )
+                if isinstance(value, str):
+                    decoded_fields[field] = value
+                elif isinstance(value, bytes):
+                    decoded_fields[field] = _decode_or_describe(value)
+                else:
+                    decoded_fields[field] = value
+            rows.append((_utf8(entry_id), decoded_fields))
+        decoded.append((_utf8(stream_name), rows))
+    return decoded
+
+
 # Not read-only: delivery moves entries into the consumer group's
 # pending list, which is why a second call does not repeat the first.
 @mcp.tool(annotations=WRITE_ADDITIVE)
@@ -191,7 +226,8 @@ async def xreadgroup(
         stream_id (str, optional): Stream ID to read from. Use ">" for new messages.
 
     Returns:
-        str: The retrieved stream entries or an error message.
+        str: The retrieved stream entries or an error message. A field value
+        that is not UTF-8 text is described by its size.
     """
     if count < 1:
         return "count must be greater than 0"
@@ -203,7 +239,10 @@ async def xreadgroup(
         return "block_ms must be less than or equal to 5000 milliseconds"
 
     try:
-        r = RedisConnectionManager.get_connection()
+        # One raw read. Decoding the reply of the default client fails after
+        # Redis has moved the entry into the pending list, and reading again
+        # would deliver different entries.
+        r = RedisConnectionManager.get_connection(decode_responses=False)
         entries = r.xreadgroup(
             group_name,
             consumer_name,
@@ -212,7 +251,7 @@ async def xreadgroup(
             block=block_ms,
         )
         return (
-            str(entries)
+            str(_decode_group_reply(entries))
             if entries
             else (
                 f"No entries available for consumer '{consumer_name}' in group "
