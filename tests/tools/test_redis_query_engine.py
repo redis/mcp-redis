@@ -3,7 +3,7 @@ Unit tests for src/tools/redis_query_engine.py
 """
 
 import json
-from unittest.mock import Mock, patch
+from unittest.mock import ANY, Mock, patch
 
 import pytest
 from redis.commands.search.field import VectorField
@@ -538,3 +538,54 @@ class TestRedisQueryEngineOperations:
 
             assert len(result) == 1
             assert result[0]["id"] == "doc1"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("search", [vector_search_hash, hybrid_search])
+    async def test_search_requests_return_fields_as_raw_bytes(
+        self, search, mock_redis_connection_manager, sample_vector
+    ):
+        """Test that the requested fields are fetched without decoding."""
+        mock_redis = mock_redis_connection_manager
+        mock_ft = Mock()
+        mock_redis.ft.return_value = mock_ft
+        mock_ft.search.return_value = Mock(docs=[])
+
+        with patch.object(
+            Query, "return_field", autospec=True, side_effect=Query.return_field
+        ) as mock_return_field:
+            await search(sample_vector, return_fields=["title", "vector"])
+
+        mock_return_field.assert_any_call(ANY, "title", decode_field=False)
+        mock_return_field.assert_any_call(ANY, "vector", decode_field=False)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("search", [vector_search_hash, hybrid_search])
+    async def test_search_describes_binary_return_fields(
+        self, search, mock_redis_connection_manager, sample_vector
+    ):
+        """Test that a binary field such as a vector is described, not mangled."""
+        mock_redis = mock_redis_connection_manager
+        mock_ft = Mock()
+        mock_redis.ft.return_value = mock_ft
+
+        mock_doc = Mock()
+        mock_doc.__dict__ = {
+            "id": "doc:1",
+            "payload": None,
+            "score": "0",
+            "title": b"hello",
+            "vector": b"\xcd\xcc\xcc\x3d",
+        }
+        mock_ft.search.return_value = Mock(docs=[mock_doc])
+
+        result = await search(sample_vector, return_fields=["title", "vector"])
+
+        assert result == [
+            {
+                "id": "doc:1",
+                "payload": None,
+                "score": "0",
+                "title": "hello",
+                "vector": "<binary value: 4 bytes>",
+            }
+        ]

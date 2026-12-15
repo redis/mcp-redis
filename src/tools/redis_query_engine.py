@@ -10,6 +10,7 @@ from redis.exceptions import RedisError
 from src.common.annotations import READ_ONLY, WRITE_ADDITIVE
 from src.common.connection import RedisConnectionManager
 from src.common.server import mcp
+from src.tools.hash import _decode_or_describe
 
 
 @mcp.tool(annotations=READ_ONLY)
@@ -102,6 +103,24 @@ async def create_vector_index_hash(
         return f"Error creating index '{index_name}': {str(e)}"
 
 
+def _knn_query(base_query: str, k: int, return_fields: Optional[List[str]]) -> Query:
+    """Build a KNN query that returns the id, the score and the requested fields."""
+    query = Query(base_query).sort_by("score").paging(0, k).return_fields("id", "score")
+    # Read raw bytes: redis-py would silently drop or replace the bytes of a
+    # binary field such as the vector, leaving text that looks valid.
+    for field in return_fields or []:
+        query.return_field(field, decode_field=False)
+    return query.dialect(2)
+
+
+def _document_to_dict(doc: Any) -> Dict[str, Any]:
+    """Turn a search result document into a dict, describing binary values."""
+    return {
+        key: _decode_or_describe(value) if isinstance(value, bytes) else value
+        for key, value in doc.__dict__.items()
+    }
+
+
 @mcp.tool(annotations=READ_ONLY)
 async def vector_search_hash(
     query_vector: List[float],
@@ -122,6 +141,8 @@ async def vector_search_hash(
 
     Returns:
         A list of matched documents or an error message.
+        A returned field that is not UTF-8 text, such as a vector, is
+        described by its size instead.
     """
     try:
         r = RedisConnectionManager.get_connection()
@@ -131,13 +152,7 @@ async def vector_search_hash(
 
         # Build the KNN query
         base_query = f"*=>[KNN {k} @{vector_field} $vec_param AS score]"
-        query = (
-            Query(base_query)
-            .sort_by("score")
-            .paging(0, k)
-            .return_fields("id", "score", *return_fields or [])
-            .dialect(2)
-        )
+        query = _knn_query(base_query, k, return_fields)
 
         # Perform the search with vector parameter
         results = r.ft(index_name).search(
@@ -145,7 +160,7 @@ async def vector_search_hash(
         )
 
         # Format and return the results
-        return [doc.__dict__ for doc in results.docs]
+        return [_document_to_dict(doc) for doc in results.docs]
     except RedisError as e:
         return f"Error performing vector search on index '{index_name}': {str(e)}"
 
@@ -185,6 +200,8 @@ async def hybrid_search(
 
     Returns:
         A list of matched documents with their similarity score, or an error message.
+        A returned field that is not UTF-8 text, such as a vector, is
+        described by its size instead.
     """
     try:
         r = RedisConnectionManager.get_connection()
@@ -194,18 +211,12 @@ async def hybrid_search(
         base_query = (
             f"({filter_expression})=>[KNN {k} @{vector_field} $vec_param AS score]"
         )
-        query = (
-            Query(base_query)
-            .sort_by("score")
-            .paging(0, k)
-            .return_fields("id", "score", *return_fields or [])
-            .dialect(2)
-        )
+        query = _knn_query(base_query, k, return_fields)
 
         results = r.ft(index_name).search(
             query, query_params={"vec_param": vector_blob}
         )
 
-        return [doc.__dict__ for doc in results.docs]
+        return [_document_to_dict(doc) for doc in results.docs]
     except RedisError as e:
         return f"Error performing hybrid search on index '{index_name}': {str(e)}"
