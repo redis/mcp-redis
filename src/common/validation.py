@@ -1,4 +1,6 @@
-from typing import Optional
+from typing import Annotated, Any, Optional
+
+from pydantic import BeforeValidator, WithJsonSchema
 
 
 def check_expiration(value: Optional[int], param: str) -> Optional[str]:
@@ -16,3 +18,26 @@ def check_expiration(value: Optional[int], param: str) -> Optional[str]:
             "whole key. Omit it, or use 0, for no expiration."
         )
     return None
+
+
+def _number_to_text(value: Any) -> Any:
+    """Turn a number into its text form and leave any other value as it is."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return str(value)
+    return value
+
+
+# A value that Redis stores as text, given as a string or as a number.
+#
+# The type has to be plain ``str``: for any other annotation FastMCP parses a
+# string argument that happens to be valid JSON before the tool sees it, so
+# '{"job": 1}', '[1, 2, 3]' or 'null' arrive as a dict, a list or None and are
+# rejected. The validator keeps numbers working and the schema still tells
+# clients that they may send one.
+TextValue = Annotated[
+    str,
+    BeforeValidator(_number_to_text),
+    WithJsonSchema(
+        {"anyOf": [{"type": "string"}, {"type": "integer"}, {"type": "number"}]}
+    ),
+]
