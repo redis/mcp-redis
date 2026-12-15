@@ -145,7 +145,9 @@ class JWTTokenVerifier(TokenVerifier):
                 "Could not fetch the signing keys of %s: %s", self.issuer, e
             )
             return None
-        except jwt.PyJWTError as e:
+        except (jwt.PyJWTError, TypeError) as e:
+            # PyJWT raises TypeError when the token names an algorithm that
+            # does not fit the issuer's key, for example ES256 with an RSA key.
             # The exception message can quote parts of the token, so only its
             # type is logged.
             _logger.info("Rejected a bearer token: %s", type(e).__name__)

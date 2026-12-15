@@ -2145,7 +2145,7 @@ requires-dist = [
     { name = "click", specifier = ">=8.0.0" },
     { name = "mcp", extras = ["cli"], specifier = ">=1.26.0,<2" },
     { name = "numpy", specifier = ">=2.2.4" },
-    { name = "pyjwt", extras = ["crypto"], specifier = ">=2.10.1" },
+    { name = "pyjwt", extras = ["crypto"], specifier = ">=2.15.0" },
     { name = "python-dotenv", specifier = ">=1.0.1" },
     { name = "redis", specifier = ">=6.0.0" },
     { name = "redis-entraid", specifier = ">=1.0.0" },

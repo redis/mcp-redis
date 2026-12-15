@@ -16,7 +16,7 @@ import jwt
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
-from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from jwt.algorithms import RSAAlgorithm
 from jwt.exceptions import PyJWKClientConnectionError
 from mcp.server.fastmcp import FastMCP
@@ -192,6 +192,13 @@ class TestJWTTokenVerifier:
 
     async def test_rejects_token_naming_an_unknown_key(self, verifier, signing_key):
         token = make_token(signing_key, kid="unknown-key")
+
+        assert await verifier.verify_token(token) is None
+
+    async def test_rejects_algorithm_of_another_key_type(self, verifier):
+        ec_key = ec.generate_private_key(ec.SECP256R1())
+        # make_token names the issuer's key, which is an RSA key
+        token = make_token(ec_key, algorithm="ES256")
 
         assert await verifier.verify_token(token) is None
 
