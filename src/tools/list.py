@@ -10,7 +10,7 @@ from src.common.annotations import (
 )
 from src.common.connection import RedisConnectionManager
 from src.common.server import mcp
-from src.common.validation import check_expiration
+from src.common.validation import TextValue, check_expiration
 from src.tools.hash import _decode_or_describe
 
 
@@ -163,7 +163,7 @@ async def llen(name: str) -> Union[int, str]:
 
 
 @mcp.tool(annotations=WRITE_DESTRUCTIVE_NOT_IDEMPOTENT)
-async def lrem(name: str, count: int, element: FieldT) -> str:
+async def lrem(name: str, count: int, element: TextValue) -> str:
     """Remove elements from a Redis list.
 
     Args:

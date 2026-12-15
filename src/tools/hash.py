@@ -6,7 +6,7 @@ from redis.exceptions import RedisError
 from src.common.annotations import READ_ONLY, WRITE_DESTRUCTIVE
 from src.common.connection import RedisConnectionManager
 from src.common.server import mcp
-from src.common.validation import check_expiration
+from src.common.validation import TextValue, check_expiration
 
 
 def _decode_or_describe(data: bytes) -> str:
@@ -31,7 +31,7 @@ def _decode_or_describe_name(data: bytes) -> str:
 # Destructive: HSET replaces the value of a field that already exists.
 @mcp.tool(annotations=WRITE_DESTRUCTIVE)
 async def hset(
-    name: str, key: str, value: str | int | float, expire_seconds: Optional[int] = None
+    name: str, key: str, value: TextValue, expire_seconds: Optional[int] = None
 ) -> str:
     """Set a field in a hash stored at key with an optional expiration time.
 
