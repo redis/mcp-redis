@@ -18,12 +18,14 @@ class TestRedisConnectionManager:
         # Reset singleton instance before each test
         RedisConnectionManager._instance = None
         RedisConnectionManager._binary_instance = None
+        RedisConnectionManager._subscription_instance = None
 
     def teardown_method(self):
         """Clean up after each test."""
         # Reset singleton instance after each test
         RedisConnectionManager._instance = None
         RedisConnectionManager._binary_instance = None
+        RedisConnectionManager._subscription_instance = None
 
     @patch("src.common.connection.redis.Redis")
     @patch("src.common.connection.REDIS_CFG")
@@ -384,6 +386,99 @@ class TestRedisConnectionManager:
 
         RedisConnectionManager.get_connection(decode_responses=False)
         assert RedisConnectionManager.get_connection().decode_responses is True
+
+    @staticmethod
+    def _standalone_config(mock_config):
+        mock_config.__getitem__.side_effect = lambda key: {
+            "cluster_mode": False,
+            "host": "localhost",
+            "port": 6379,
+            "db": 0,
+            "username": None,
+            "password": "",
+            "ssl": False,
+            "ssl_ca_path": None,
+            "ssl_keyfile": None,
+            "ssl_certfile": None,
+            "ssl_cert_reqs": "required",
+            "ssl_ca_certs": None,
+        }[key]
+
+    @patch("src.common.connection.redis.Redis")
+    @patch("src.common.connection.REDIS_CFG")
+    def test_subscription_connection_has_its_own_pool(
+        self, mock_config, mock_redis_class
+    ):
+        """Subscriptions hold a connection each, so they must not share the 10-connection pool."""
+        from src.common.connection import SUBSCRIPTION_MAX_CONNECTIONS
+        from src.common.subscription_manager import SubscriptionManager
+
+        self._standalone_config(mock_config)
+        mock_redis_class.side_effect = lambda **kwargs: Mock(**kwargs)
+
+        shared = RedisConnectionManager.get_connection()
+        subscription = RedisConnectionManager.get_subscription_connection()
+
+        assert subscription is not shared
+        assert shared.max_connections == 10
+        assert subscription.max_connections == SUBSCRIPTION_MAX_CONNECTIONS
+        assert (
+            subscription.max_connections > SubscriptionManager.MAX_ACTIVE_SUBSCRIPTIONS
+        )
+        assert subscription.decode_responses is False
+        assert subscription.socket_timeout > 5
+        # same server settings as the shared client
+        assert (subscription.host, subscription.port, subscription.db) == (
+            shared.host,
+            shared.port,
+            shared.db,
+        )
+        # created once and reused
+        assert RedisConnectionManager.get_subscription_connection() is subscription
+        assert mock_redis_class.call_count == 2
+
+    @patch("src.common.connection.redis.Redis")
+    @patch("src.common.connection.REDIS_CFG")
+    def test_subscription_connection_is_created_lazily(
+        self, mock_config, mock_redis_class
+    ):
+        """Nothing extra is opened for servers that never use pub/sub."""
+        self._standalone_config(mock_config)
+
+        RedisConnectionManager.get_connection()
+        RedisConnectionManager.get_connection(decode_responses=False)
+
+        assert mock_redis_class.call_count == 2
+        assert RedisConnectionManager._subscription_instance is None
+
+    @patch("src.common.connection.redis.cluster.RedisCluster")
+    @patch("src.common.connection.REDIS_CFG")
+    def test_subscription_connection_cluster_mode(
+        self, mock_config, mock_cluster_class
+    ):
+        """In cluster mode the subscription client is sized per node."""
+        from src.common.connection import SUBSCRIPTION_MAX_CONNECTIONS
+
+        mock_config.__getitem__.side_effect = lambda key: {
+            "cluster_mode": True,
+            "host": "localhost",
+            "port": 6379,
+            "username": None,
+            "password": "",
+            "ssl": False,
+            "ssl_ca_path": None,
+            "ssl_keyfile": None,
+            "ssl_certfile": None,
+            "ssl_cert_reqs": "required",
+            "ssl_ca_certs": None,
+        }[key]
+
+        RedisConnectionManager.get_subscription_connection()
+
+        call_args = mock_cluster_class.call_args[1]
+        assert call_args["max_connections_per_node"] == SUBSCRIPTION_MAX_CONNECTIONS
+        assert call_args["decode_responses"] is False
+        assert call_args["socket_timeout"] > 5
 
     @patch("src.common.connection.redis.Redis")
     @patch("src.common.connection.REDIS_CFG")

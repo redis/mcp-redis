@@ -161,14 +161,14 @@ class TestPubSubOperations:
         ]
 
         with patch(
-            "src.common.connection.RedisConnectionManager.get_connection",
+            "src.common.connection.RedisConnectionManager.get_subscription_connection",
             return_value=mock_redis,
         ) as mock_get_connection:
             subscription = await subscribe_tool("events:*")
 
         result = await read_messages(subscription["subscription_id"], timeout_ms=0)
 
-        mock_get_connection.assert_called_once_with(decode_responses=False)
+        mock_get_connection.assert_called_once_with()
         assert result["messages"] == [
             {
                 "type": message_type,
@@ -762,6 +762,37 @@ class TestPubSubOperations:
 
         mock_pubsub.subscribe.assert_called_once_with(special_channel)
         assert result["targets"] == [special_channel]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "subscribe_tool, argument", [(subscribe, "orders"), (psubscribe, "orders:*")]
+    )
+    async def test_subscriptions_use_their_own_client_not_the_shared_one(
+        self, subscribe_tool, argument
+    ):
+        """Subscriptions hold a connection each and must not take them from the shared pool."""
+        shared = Mock()
+        dedicated = Mock()
+        shared.publish.return_value = 1
+
+        with (
+            patch(
+                "src.common.connection.RedisConnectionManager.get_connection",
+                return_value=shared,
+            ),
+            patch(
+                "src.common.connection.RedisConnectionManager.get_subscription_connection",
+                return_value=dedicated,
+            ),
+        ):
+            result = await subscribe_tool(argument)
+            await publish("orders", "hello")
+
+        assert result["status"] == "success"
+        dedicated.pubsub.assert_called_once()
+        shared.pubsub.assert_not_called()
+        shared.publish.assert_called_once_with("orders", "hello")
+        dedicated.publish.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_connection_manager_called_correctly(self):

@@ -26,11 +26,17 @@ def mock_redis_cluster():
 @pytest.fixture
 def mock_redis_connection_manager():
     """Mock the RedisConnectionManager to return a mock Redis connection."""
-    with patch(
-        "src.common.connection.RedisConnectionManager.get_connection"
-    ) as mock_get_conn:
+    with (
+        patch(
+            "src.common.connection.RedisConnectionManager.get_connection"
+        ) as mock_get_conn,
+        patch(
+            "src.common.connection.RedisConnectionManager.get_subscription_connection"
+        ) as mock_get_sub_conn,
+    ):
         mock_redis = Mock(spec=redis.Redis)
         mock_get_conn.return_value = mock_redis
+        mock_get_sub_conn.return_value = mock_redis
         yield mock_redis
 
 
@@ -103,9 +109,11 @@ def reset_connection_manager():
 
     RedisConnectionManager._instance = None
     RedisConnectionManager._binary_instance = None
+    RedisConnectionManager._subscription_instance = None
     yield
     RedisConnectionManager._instance = None
     RedisConnectionManager._binary_instance = None
+    RedisConnectionManager._subscription_instance = None
 
 
 @pytest.fixture(autouse=True)

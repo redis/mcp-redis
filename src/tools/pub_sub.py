@@ -42,8 +42,9 @@ async def subscribe(channel: str) -> Dict[str, Any]:
         A dictionary containing the subscription ID or an error message.
     """
     try:
+        # Own pool: each subscription holds a connection and must not starve other tools.
         # Payloads can be binary; read_messages decodes them, falling back to hex.
-        r = RedisConnectionManager.get_connection(decode_responses=False)
+        r = RedisConnectionManager.get_subscription_connection()
         subscription = await asyncio.to_thread(
             SubscriptionManager.subscribe,
             r,
@@ -67,8 +68,9 @@ async def psubscribe(pattern: str) -> Dict[str, Any]:
         A dictionary containing the subscription ID or an error message.
     """
     try:
+        # Own pool: each subscription holds a connection and must not starve other tools.
         # Payloads can be binary; read_messages decodes them, falling back to hex.
-        r = RedisConnectionManager.get_connection(decode_responses=False)
+        r = RedisConnectionManager.get_subscription_connection()
         subscription = await asyncio.to_thread(
             SubscriptionManager.psubscribe,
             r,
