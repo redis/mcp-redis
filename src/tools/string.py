@@ -7,6 +7,7 @@ from redis import Redis
 from src.common.annotations import READ_ONLY, WRITE_DESTRUCTIVE
 from src.common.connection import RedisConnectionManager
 from src.common.server import mcp
+from src.common.validation import StringValue
 from src.tools.hash import _decode_or_describe
 
 
@@ -14,7 +15,7 @@ from src.tools.hash import _decode_or_describe
 @mcp.tool(annotations=WRITE_DESTRUCTIVE)
 async def set(
     key: str,
-    value: Union[str, bytes, int, float, dict],
+    value: StringValue,
     expiration: Optional[int] = None,
 ) -> str:
     """Set a Redis string value with an optional expiration time.

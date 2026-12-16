@@ -1,6 +1,7 @@
+import json
 from typing import Annotated, Any, Optional
 
-from pydantic import BeforeValidator, WithJsonSchema
+from pydantic import BeforeValidator, PlainValidator, WithJsonSchema
 
 
 def check_expiration(value: Optional[int], param: str) -> Optional[str]:
@@ -39,5 +40,85 @@ TextValue = Annotated[
     BeforeValidator(_number_to_text),
     WithJsonSchema(
         {"anyOf": [{"type": "string"}, {"type": "integer"}, {"type": "number"}]}
+    ),
+]
+
+
+def _is_scalar(value: Any) -> bool:
+    """True for text and numbers, the values Redis stores as they are."""
+    return isinstance(value, (str, int, float)) and not isinstance(value, bool)
+
+
+_SCALAR_SCHEMA = [
+    {"format": "binary", "type": "string"},
+    {"type": "string"},
+    {"type": "integer"},
+    {"type": "number"},
+]
+
+
+def _string_value(value: Any) -> Any:
+    """Check the value of ``set``: text, a number, or an object stored as JSON."""
+    if _is_scalar(value) or isinstance(value, dict):
+        return value
+    raise ValueError("value must be a string, a number or an object")
+
+
+# The value of ``set``. Plain ``str`` for the reason given on ``TextValue``,
+# so '[1, 2, 3]' and 'null' are stored instead of rejected and '{"job":1}' is
+# stored as written instead of being parsed and dumped again. A client may
+# still send a number or an object, and the tool turns those into text.
+StringValue = Annotated[
+    str,
+    PlainValidator(_string_value),
+    WithJsonSchema(
+        {
+            "anyOf": [
+                {"type": "string"},
+                {"format": "binary", "type": "string"},
+                {"type": "integer"},
+                {"type": "number"},
+                {"additionalProperties": True, "type": "object"},
+            ]
+        }
+    ),
+]
+
+
+def _push_value(value: Any) -> Any:
+    """Check the value of ``lpush`` and ``rpush``: one element or a list of them.
+
+    Clients often send a list as JSON text, which FastMCP used to parse, so
+    text that holds a JSON array is still read as a list. Any other text,
+    such as '{"job": 1}' or 'null', is one element and stays as written.
+    """
+    if isinstance(value, str):
+        try:
+            parsed = json.loads(value)
+        except ValueError:
+            return value
+        if not isinstance(parsed, list):
+            return value
+        value = parsed
+
+    if _is_scalar(value):
+        return value
+    if isinstance(value, list) and all(_is_scalar(item) for item in value):
+        return value
+    raise ValueError(
+        "value must be a string, a number, or a list of strings and numbers"
+    )
+
+
+PushValue = Annotated[
+    str,
+    PlainValidator(_push_value),
+    WithJsonSchema(
+        {
+            "anyOf": [
+                *_SCALAR_SCHEMA,
+                {"items": {"anyOf": _SCALAR_SCHEMA}, "type": "array"},
+            ]
+        }
     ),
 ]

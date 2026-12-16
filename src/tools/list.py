@@ -2,7 +2,6 @@ import json
 from typing import Union, List, Optional
 
 from redis.exceptions import RedisError
-from redis.typing import FieldT
 
 from src.common.annotations import (
     READ_ONLY,
@@ -10,16 +9,14 @@ from src.common.annotations import (
 )
 from src.common.connection import RedisConnectionManager
 from src.common.server import mcp
-from src.common.validation import TextValue, check_expiration
+from src.common.validation import PushValue, TextValue, check_expiration
 from src.tools.hash import _decode_or_describe
 
 
 # Destructive through `expire`: the optional TTL lands on the whole list,
 # including elements this call did not push.
 @mcp.tool(annotations=WRITE_DESTRUCTIVE_NOT_IDEMPOTENT)
-async def lpush(
-    name: str, value: Union[FieldT, List[FieldT]], expire: Optional[int] = None
-) -> str:
+async def lpush(name: str, value: PushValue, expire: Optional[int] = None) -> str:
     """Push one or more values onto the left of a Redis list and optionally set an expiration time.
 
     Args:
@@ -53,9 +50,7 @@ async def lpush(
 # Destructive through `expire`: the optional TTL lands on the whole list,
 # including elements this call did not push.
 @mcp.tool(annotations=WRITE_DESTRUCTIVE_NOT_IDEMPOTENT)
-async def rpush(
-    name: str, value: Union[FieldT, List[FieldT]], expire: Optional[int] = None
-) -> str:
+async def rpush(name: str, value: PushValue, expire: Optional[int] = None) -> str:
     """Push one or more values onto the right of a Redis list and optionally set an expiration time.
 
     Args:
