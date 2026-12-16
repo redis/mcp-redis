@@ -5,7 +5,7 @@ Unit tests for src/tools/sorted_set.py
 from unittest.mock import Mock, patch
 
 import pytest
-from redis.exceptions import RedisError
+from redis.exceptions import NoPermissionError, RedisError
 
 from src.tools.sorted_set import zadd, zrange, zrem
 
@@ -164,6 +164,21 @@ class TestSortedSetOperations:
         )
         mock_redis.zcard.assert_called_once_with("populated_zset")
         assert result == "[]"
+
+    @pytest.mark.asyncio
+    async def test_zrange_empty_result_without_zcard_permission(
+        self, mock_redis_connection_manager
+    ):
+        """A user that may run ZRANGE but not ZCARD still gets the old answer."""
+        mock_redis = mock_redis_connection_manager
+        mock_redis.zrange.return_value = []
+        mock_redis.zcard.side_effect = NoPermissionError(
+            "User agent has no permissions to run the 'zcard' command"
+        )
+
+        result = await zrange("zset", 0, -1)
+
+        assert result == "Sorted set zset is empty or does not exist"
 
     @pytest.mark.asyncio
     async def test_zrange_redis_error(self, mock_redis_connection_manager):

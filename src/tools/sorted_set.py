@@ -1,6 +1,6 @@
 from typing import Optional
 
-from redis.exceptions import RedisError
+from redis.exceptions import NoPermissionError, RedisError
 
 from src.common.annotations import (
     READ_ONLY,
@@ -71,7 +71,12 @@ async def zrange(key: str, start: int, end: int, with_scores: bool = False) -> s
                 members = [_decode_or_describe(m) for m in raw_members]
         if members:
             return str(members)
-        if r.zcard(key) > 0:
+        try:
+            populated = r.zcard(key) > 0
+        except NoPermissionError:
+            # The user may run ZRANGE but not ZCARD: answer as before
+            populated = False
+        if populated:
             return "[]"
         return f"Sorted set {key} is empty or does not exist"
     except RedisError as e:
