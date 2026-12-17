@@ -384,3 +384,56 @@ class TestRedisConnectionManager:
 
         RedisConnectionManager.get_connection(decode_responses=False)
         assert RedisConnectionManager.get_connection().decode_responses is True
+
+    @patch("src.common.connection.redis.Redis")
+    @patch("src.common.connection.REDIS_CFG")
+    def test_standalone_connection_sets_socket_timeout_above_max_block_ms(
+        self, mock_config, mock_redis_class
+    ):
+        """socket_timeout must exceed the 5000 ms max block_ms in xreadgroup."""
+        mock_config.__getitem__.side_effect = lambda key: {
+            "cluster_mode": False,
+            "host": "localhost",
+            "port": 6379,
+            "db": 0,
+            "username": None,
+            "password": "",
+            "ssl": False,
+            "ssl_ca_path": None,
+            "ssl_keyfile": None,
+            "ssl_certfile": None,
+            "ssl_cert_reqs": "required",
+            "ssl_ca_certs": None,
+        }[key]
+
+        RedisConnectionManager.get_connection(decode_responses=False)
+
+        call_args = mock_redis_class.call_args[1]
+        assert "socket_timeout" in call_args
+        assert call_args["socket_timeout"] > 5
+
+    @patch("src.common.connection.redis.cluster.RedisCluster")
+    @patch("src.common.connection.REDIS_CFG")
+    def test_cluster_connection_sets_socket_timeout_above_max_block_ms(
+        self, mock_config, mock_cluster_class
+    ):
+        """Cluster connections also set socket_timeout above the 5000 ms max block_ms."""
+        mock_config.__getitem__.side_effect = lambda key: {
+            "cluster_mode": True,
+            "host": "localhost",
+            "port": 6379,
+            "username": None,
+            "password": "",
+            "ssl": False,
+            "ssl_ca_path": None,
+            "ssl_keyfile": None,
+            "ssl_certfile": None,
+            "ssl_cert_reqs": "required",
+            "ssl_ca_certs": None,
+        }[key]
+
+        RedisConnectionManager.get_connection(decode_responses=False)
+
+        call_args = mock_cluster_class.call_args[1]
+        assert "socket_timeout" in call_args
+        assert call_args["socket_timeout"] > 5
