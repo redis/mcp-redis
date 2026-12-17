@@ -5,7 +5,7 @@ Unit tests for src/tools/sorted_set.py
 from unittest.mock import Mock, patch
 
 import pytest
-from redis.exceptions import RedisError
+from redis.exceptions import NoPermissionError, RedisError
 
 from src.tools.sorted_set import zadd, zrange, zrem
 
@@ -137,14 +137,48 @@ class TestSortedSetOperations:
 
     @pytest.mark.asyncio
     async def test_zrange_empty_set(self, mock_redis_connection_manager):
-        """Test sorted set range operation on empty set."""
+        """Test sorted set range operation on empty or missing set."""
         mock_redis = mock_redis_connection_manager
         mock_redis.zrange.return_value = []
+        mock_redis.zcard.return_value = 0
 
         result = await zrange("empty_zset", 0, -1)
 
         mock_redis.zrange.assert_called_once_with("empty_zset", 0, -1, withscores=False)
+        mock_redis.zcard.assert_called_once_with("empty_zset")
         assert "Sorted set empty_zset is empty or does not exist" in result
+
+    @pytest.mark.asyncio
+    async def test_zrange_empty_slice_on_populated_set(
+        self, mock_redis_connection_manager
+    ):
+        """An empty slice on a populated sorted set returns '[]' instead of claiming it is missing."""
+        mock_redis = mock_redis_connection_manager
+        mock_redis.zrange.return_value = []
+        mock_redis.zcard.return_value = 2
+
+        result = await zrange("populated_zset", 5, 10)
+
+        mock_redis.zrange.assert_called_once_with(
+            "populated_zset", 5, 10, withscores=False
+        )
+        mock_redis.zcard.assert_called_once_with("populated_zset")
+        assert result == "[]"
+
+    @pytest.mark.asyncio
+    async def test_zrange_empty_result_without_zcard_permission(
+        self, mock_redis_connection_manager
+    ):
+        """A user that may run ZRANGE but not ZCARD still gets the old answer."""
+        mock_redis = mock_redis_connection_manager
+        mock_redis.zrange.return_value = []
+        mock_redis.zcard.side_effect = NoPermissionError(
+            "User agent has no permissions to run the 'zcard' command"
+        )
+
+        result = await zrange("zset", 0, -1)
+
+        assert result == "Sorted set zset is empty or does not exist"
 
     @pytest.mark.asyncio
     async def test_zrange_redis_error(self, mock_redis_connection_manager):
