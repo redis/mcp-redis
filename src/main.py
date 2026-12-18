@@ -7,6 +7,7 @@ from src.common.config import (
     MCP_CFG,
     MCP_TRANSPORTS,
     parse_http_auth_token,
+    parse_http_jwt_auth,
     parse_redis_uri,
     set_redis_config_from_cli,
     set_entraid_config_from_cli,
@@ -15,6 +16,7 @@ from src.common.config import (
 from src.common.server import (
     LOOPBACK_HOSTS,
     configure_http_auth,
+    configure_http_jwt_auth,
     configure_http_transport,
     mcp,
 )
@@ -39,23 +41,40 @@ class RedisMCPServer:
         if transport == "streamable-http":
             host, port = MCP_CFG["http_host"], MCP_CFG["http_port"]
             token = parse_http_auth_token(MCP_CFG["http_auth_token"])
-            if token is None and host not in LOOPBACK_HOSTS:
+            jwt_auth = parse_http_jwt_auth(MCP_CFG)
+            if token is not None and jwt_auth is not None:
+                raise ValueError(
+                    "Both a shared token (MCP_HTTP_AUTH_TOKEN) and JWT validation "
+                    "(MCP_HTTP_AUTH_ISSUER) are configured. Use one of them."
+                )
+            if token is None and jwt_auth is None and host not in LOOPBACK_HOSTS:
                 raise ValueError(
                     f"Refusing to serve MCP over HTTP on {host} without a token: "
                     "anyone who can reach it could call the exposed tools. "
                     "Set MCP_HTTP_AUTH_TOKEN (or --http-auth-token) to the token "
-                    "clients must send, or listen on a loopback address."
+                    "clients must send, set MCP_HTTP_AUTH_ISSUER and "
+                    "MCP_HTTP_AUTH_AUDIENCE to validate JWTs, or listen on a "
+                    "loopback address."
                 )
 
             configure_http_transport(mcp, host, port)
             if token is not None:
                 configure_http_auth(mcp, token)
+                requirement = "bearer token required"
+            elif jwt_auth is not None:
+                configure_http_jwt_auth(mcp, jwt_auth)
+                requirement = (
+                    f"JWT from {jwt_auth['issuer']} for audience "
+                    f"{jwt_auth['audience']} required"
+                )
+            else:
+                requirement = "no token required"
             self._logger.info(
                 "Serving MCP over streamable HTTP at http://%s:%s%s (%s)",
                 host,
                 port,
                 mcp.settings.streamable_http_path,
-                "bearer token required" if token is not None else "no token required",
+                requirement,
             )
 
         mcp.run(transport=transport)
@@ -98,7 +117,27 @@ class RedisMCPServer:
 )
 @click.option(
     "--http-auth-token",
-    help="Bearer token clients of the streamable-http transport must send, required unless --http-host is a loopback address (env: MCP_HTTP_AUTH_TOKEN)",
+    help="Bearer token clients of the streamable-http transport must send, required unless --http-host is a loopback address or JWTs are validated (env: MCP_HTTP_AUTH_TOKEN)",
+)
+@click.option(
+    "--http-auth-issuer",
+    help="Require a JWT from this issuer on the streamable-http transport, instead of the shared token (env: MCP_HTTP_AUTH_ISSUER)",
+)
+@click.option(
+    "--http-auth-audience",
+    help="Audience the JWT must be issued for (env: MCP_HTTP_AUTH_AUDIENCE)",
+)
+@click.option(
+    "--http-auth-required-scopes",
+    help="Comma-separated scopes the JWT must carry (env: MCP_HTTP_AUTH_REQUIRED_SCOPES)",
+)
+@click.option(
+    "--http-auth-jwks-url",
+    help="URL of the issuer's signing keys, when not found through OpenID Connect discovery (env: MCP_HTTP_AUTH_JWKS_URL)",
+)
+@click.option(
+    "--http-auth-resource-url",
+    help="Public URL of this server, advertised to clients so they can find the issuer (env: MCP_HTTP_AUTH_RESOURCE_URL)",
 )
 # Entra ID Authentication Options
 @click.option(
@@ -160,6 +199,11 @@ def cli(
     http_host,
     http_port,
     http_auth_token,
+    http_auth_issuer,
+    http_auth_audience,
+    http_auth_required_scopes,
+    http_auth_jwks_url,
+    http_auth_resource_url,
     entraid_auth_flow,
     entraid_client_id,
     entraid_client_secret,
@@ -227,8 +271,16 @@ def cli(
         mcp_config["http_host"] = http_host
     if http_port is not None:
         mcp_config["http_port"] = http_port
-    if http_auth_token is not None:
-        mcp_config["http_auth_token"] = http_auth_token
+    for key, value in (
+        ("http_auth_token", http_auth_token),
+        ("http_auth_issuer", http_auth_issuer),
+        ("http_auth_audience", http_auth_audience),
+        ("http_auth_required_scopes", http_auth_required_scopes),
+        ("http_auth_jwks_url", http_auth_jwks_url),
+        ("http_auth_resource_url", http_auth_resource_url),
+    ):
+        if value is not None:
+            mcp_config[key] = value
 
     if mcp_config:
         set_mcp_config_from_cli(mcp_config)

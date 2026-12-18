@@ -6,7 +6,7 @@ from typing import Iterable, List, Optional
 from mcp.server.auth.settings import AuthSettings
 from mcp.server.fastmcp import FastMCP
 
-from src.common.http_auth import SharedTokenVerifier
+from src.common.http_auth import JWTTokenVerifier, SharedTokenVerifier
 
 ALLOWED_TOOLS_ENV_VAR = "MCP_REDIS_ALLOWED_TOOLS"
 
@@ -128,6 +128,27 @@ def configure_http_auth(server: FastMCP, token: str) -> None:
         resource_server_url=None,
     )
     server._token_verifier = SharedTokenVerifier(token)
+
+
+def configure_http_jwt_auth(server: FastMCP, auth: dict) -> None:
+    """Require clients of the streamable-http transport to send a JWT.
+
+    `auth` is what `parse_http_jwt_auth` returns. The settings are applied the
+    same way and for the same reason as in `configure_http_auth`.
+    """
+    resource_url = auth["resource_url"]
+    server.settings.auth = AuthSettings(
+        issuer_url=auth["issuer"],
+        resource_server_url=resource_url,
+        required_scopes=auth["required_scopes"] or None,
+        # The verifier checks the token's audience itself
+        validate_token_resource=False if resource_url else None,
+    )
+    server._token_verifier = JWTTokenVerifier(
+        issuer=auth["issuer"],
+        audience=auth["audience"],
+        jwks_url=auth["jwks_url"],
+    )
 
 
 # Initialize FastMCP server
