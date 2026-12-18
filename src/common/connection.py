@@ -14,6 +14,10 @@ from src.version import __version__
 
 _logger = logging.getLogger(__name__)
 
+# Must stay comfortably above the maximum blocking duration (5000 ms in xreadgroup)
+# so blocking commands do not race redis-py's default 5s socket_timeout (>= 8.0).
+DEFAULT_SOCKET_TIMEOUT_SECONDS = 10
+
 
 class RedisConnectionManager:
     # One client per decoding mode. A client that decodes replies to str cannot read a binary value
@@ -64,6 +68,7 @@ class RedisConnectionManager:
                     "decode_responses": decode_responses,
                     "lib_name": f"redis-py(mcp-server_v{__version__})",
                     "max_connections_per_node": 10,
+                    "socket_timeout": DEFAULT_SOCKET_TIMEOUT_SECONDS,
                 }
 
                 # Add credential provider if available
@@ -88,6 +93,7 @@ class RedisConnectionManager:
                     "decode_responses": decode_responses,
                     "lib_name": f"redis-py(mcp-server_v{__version__})",
                     "max_connections": 10,
+                    "socket_timeout": DEFAULT_SOCKET_TIMEOUT_SECONDS,
                 }
 
                 # Add credential provider if available
