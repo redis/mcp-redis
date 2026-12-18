@@ -1,7 +1,7 @@
 import json
 from typing import Union, List, Optional
 
-from redis.exceptions import RedisError
+from redis.exceptions import NoPermissionError, RedisError
 
 from src.common.annotations import (
     READ_ONLY,
@@ -139,10 +139,16 @@ async def lrange(name: str, start: int, stop: int) -> Union[str, List[str]]:
         except UnicodeDecodeError:
             raw = RedisConnectionManager.get_connection(decode_responses=False)
             values = [_decode_or_describe(v) for v in raw.lrange(name, start, stop)]
-        if not values:
-            return f"List '{name}' is empty or does not exist."
-        else:
+        if values:
             return json.dumps(values)
+        try:
+            populated = r.llen(name) > 0
+        except NoPermissionError:
+            # The user may run LRANGE but not LLEN: answer as before
+            populated = False
+        if populated:
+            return "[]"
+        return f"List '{name}' is empty or does not exist."
     except RedisError as e:
         return f"Error retrieving values from list '{name}': {str(e)}"
 
