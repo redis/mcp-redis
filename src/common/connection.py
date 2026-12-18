@@ -10,6 +10,7 @@ from src.common.entraid_auth import (
     create_credential_provider,
     EntraIDAuthenticationError,
 )
+from src.common.subscription_manager import SubscriptionManager
 from src.version import __version__
 
 _logger = logging.getLogger(__name__)
@@ -18,6 +19,11 @@ _logger = logging.getLogger(__name__)
 # so blocking commands do not race redis-py's default 5s socket_timeout (>= 8.0).
 DEFAULT_SOCKET_TIMEOUT_SECONDS = 10
 
+# Every pub/sub subscription holds one connection for as long as it is open. A few spare ones let a
+# subscribe over the limit be refused by SubscriptionManager (with its own message) instead of
+# failing because the pool ran out first.
+SUBSCRIPTION_MAX_CONNECTIONS = SubscriptionManager.MAX_ACTIVE_SUBSCRIPTIONS + 10
+
 
 class RedisConnectionManager:
     # One client per decoding mode. A client that decodes replies to str cannot read a binary value
@@ -25,6 +31,9 @@ class RedisConnectionManager:
     # other tool, so they cannot share a single instance.
     _instance: Optional[Redis] = None
     _binary_instance: Optional[Redis] = None
+    # Pub/sub subscriptions pin a connection each, so they get a pool of their own and cannot
+    # starve the commands of the other tools. Created on first use.
+    _subscription_instance: Optional[Redis] = None
 
     @classmethod
     def get_connection(cls, decode_responses=True) -> Redis:
@@ -37,7 +46,18 @@ class RedisConnectionManager:
         return cls._binary_instance
 
     @classmethod
-    def _create_connection(cls, decode_responses: bool) -> Redis:
+    def get_subscription_connection(cls) -> Redis:
+        if cls._subscription_instance is None:
+            # Payloads can be binary, so replies are not decoded.
+            cls._subscription_instance = cls._create_connection(
+                decode_responses=False, max_connections=SUBSCRIPTION_MAX_CONNECTIONS
+            )
+        return cls._subscription_instance
+
+    @classmethod
+    def _create_connection(
+        cls, decode_responses: bool, max_connections: int = 10
+    ) -> Redis:
         try:
             # Create Entra ID credential provider if configured
             credential_provider = None
@@ -67,7 +87,7 @@ class RedisConnectionManager:
                     "ssl_ca_certs": REDIS_CFG["ssl_ca_certs"],
                     "decode_responses": decode_responses,
                     "lib_name": f"redis-py(mcp-server_v{__version__})",
-                    "max_connections_per_node": 10,
+                    "max_connections_per_node": max_connections,
                     "socket_timeout": DEFAULT_SOCKET_TIMEOUT_SECONDS,
                 }
 
@@ -92,7 +112,7 @@ class RedisConnectionManager:
                     "ssl_ca_certs": REDIS_CFG["ssl_ca_certs"],
                     "decode_responses": decode_responses,
                     "lib_name": f"redis-py(mcp-server_v{__version__})",
-                    "max_connections": 10,
+                    "max_connections": max_connections,
                     "socket_timeout": DEFAULT_SOCKET_TIMEOUT_SECONDS,
                 }
 
