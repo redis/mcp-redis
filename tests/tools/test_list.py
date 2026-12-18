@@ -5,7 +5,7 @@ Unit tests for src/tools/list.py
 import json
 
 import pytest
-from redis.exceptions import RedisError
+from redis.exceptions import NoPermissionError, RedisError
 
 from src.common.connection import RedisConnectionManager
 from src.tools.list import llen, lpop, lpush, lrange, rpop, rpush, lrem
@@ -243,10 +243,41 @@ class TestListOperations:
         """Test list range operation on empty list."""
         mock_redis = mock_redis_connection_manager
         mock_redis.lrange.return_value = []
+        mock_redis.llen.return_value = 0
 
         result = await lrange("empty_list", 0, -1)
 
+        mock_redis.llen.assert_called_once_with("empty_list")
         assert "List 'empty_list' is empty or does not exist" in result
+
+    @pytest.mark.asyncio
+    async def test_lrange_empty_slice_populated_list(
+        self, mock_redis_connection_manager
+    ):
+        """Test out-of-bounds or inverted slice on a populated list returns JSON '[]'."""
+        mock_redis = mock_redis_connection_manager
+        mock_redis.lrange.return_value = []
+        mock_redis.llen.return_value = 3
+
+        result = await lrange("test_list", 10, 20)
+
+        mock_redis.lrange.assert_called_once_with("test_list", 10, 20)
+        mock_redis.llen.assert_called_once_with("test_list")
+        assert result == "[]"
+
+    @pytest.mark.asyncio
+    async def test_lrange_empty_slice_llen_no_permission(
+        self, mock_redis_connection_manager
+    ):
+        """Fall back to empty/missing message when ACL allows LRANGE but denies LLEN."""
+        mock_redis = mock_redis_connection_manager
+        mock_redis.lrange.return_value = []
+        mock_redis.llen.side_effect = NoPermissionError("NOPERM")
+
+        result = await lrange("test_list", 10, 20)
+
+        mock_redis.llen.assert_called_once_with("test_list")
+        assert "List 'test_list' is empty or does not exist" in result
 
     @pytest.mark.asyncio
     async def test_lrange_redis_error(self, mock_redis_connection_manager):
