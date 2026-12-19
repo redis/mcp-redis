@@ -159,7 +159,35 @@ class TestCreateCredentialProvider:
         with pytest.raises(EntraIDAuthenticationError) as exc_info:
             create_credential_provider()
 
-        assert "Unsupported authentication flow" in str(exc_info.value)
+        assert (
+            str(exc_info.value) == "Unsupported authentication flow: unsupported_flow"
+        )
+
+    @patch("src.common.entraid_auth._create_service_principal_provider")
+    @patch("src.common.entraid_auth._create_token_manager_config")
+    @patch.dict(
+        "src.common.entraid_auth.ENTRAID_CFG", {"auth_flow": "service_principal"}
+    )
+    @patch("src.common.entraid_auth.validate_entraid_config")
+    @patch("src.common.entraid_auth.is_entraid_auth_enabled")
+    def test_chains_unexpected_exception_cause(
+        self,
+        mock_is_enabled,
+        mock_validate,
+        mock_create_token_config,
+        mock_create_sp_provider,
+    ):
+        """Unexpected errors are wrapped while preserving __cause__."""
+        mock_is_enabled.return_value = True
+        mock_validate.return_value = (True, "")
+        mock_create_token_config.return_value = Mock()
+        root_error = RuntimeError("sdk failure")
+        mock_create_sp_provider.side_effect = root_error
+
+        with pytest.raises(EntraIDAuthenticationError) as exc_info:
+            create_credential_provider()
+
+        assert exc_info.value.__cause__ is root_error
 
 
 class TestCreateTokenManagerConfig:
@@ -383,6 +411,48 @@ class TestCreateDefaultCredentialProvider:
         )
 
         assert result == mock_provider
+
+    @patch("src.common.entraid_auth.create_from_default_azure_credential")
+    @patch("src.common.entraid_auth.ENTRAID_CFG")
+    def test_ignores_empty_scopes_from_extra_commas(
+        self, mock_entraid_cfg, mock_create_dc
+    ):
+        """Trailing or consecutive commas must not pass empty scope strings."""
+        mock_entraid_cfg.__getitem__.side_effect = lambda key: {
+            "scopes": "https://redis.azure.com/.default, , https://other.scope/.default,",
+        }[key]
+
+        mock_token_config = Mock()
+        mock_provider = Mock()
+        mock_create_dc.return_value = mock_provider
+
+        result = _create_default_credential_provider(mock_token_config)
+
+        mock_create_dc.assert_called_once_with(
+            scopes=(
+                "https://redis.azure.com/.default",
+                "https://other.scope/.default",
+            ),
+            token_manager_config=mock_token_config,
+        )
+        assert result == mock_provider
+
+    @pytest.mark.parametrize("raw_scopes", ["", "   ", " , , ", None])
+    @patch("src.common.entraid_auth.create_from_default_azure_credential")
+    @patch("src.common.entraid_auth.ENTRAID_CFG")
+    def test_raises_when_no_valid_scopes_configured(
+        self, mock_entraid_cfg, mock_create_dc, raw_scopes
+    ):
+        """Empty or blank scope configuration raises EntraIDAuthenticationError."""
+        mock_entraid_cfg.__getitem__.side_effect = lambda key: {
+            "scopes": raw_scopes,
+        }[key]
+
+        with pytest.raises(EntraIDAuthenticationError) as exc_info:
+            _create_default_credential_provider(Mock())
+
+        assert "At least one Entra ID scope" in str(exc_info.value)
+        mock_create_dc.assert_not_called()
 
 
 class TestEntraIDAuthenticationError:
