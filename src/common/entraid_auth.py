@@ -90,9 +90,13 @@ def create_credential_provider():
                 f"Unsupported authentication flow: {auth_flow}"
             )
 
+    except EntraIDAuthenticationError:
+        raise
     except Exception as e:
         _logger.error("Failed to create Entra ID credential provider: %s", e)
-        raise EntraIDAuthenticationError(f"Failed to create credential provider: {e}")
+        raise EntraIDAuthenticationError(
+            f"Failed to create credential provider: {e}"
+        ) from e
 
 
 def _create_token_manager_config():
@@ -153,9 +157,13 @@ def _create_managed_identity_provider(token_manager_config):
 def _create_default_credential_provider(token_manager_config):
     """Create default Azure credential provider."""
 
-    # Parse scopes from configuration
-    scopes_str = ENTRAID_CFG["scopes"]
-    scopes = tuple(scope.strip() for scope in scopes_str.split(","))
+    # Parse scopes from configuration, dropping blank entries from extra commas
+    scopes_str = ENTRAID_CFG["scopes"] or ""
+    scopes = tuple(scope.strip() for scope in scopes_str.split(",") if scope.strip())
+    if not scopes:
+        raise EntraIDAuthenticationError(
+            "At least one Entra ID scope must be configured for default_credential flow"
+        )
 
     return create_from_default_azure_credential(
         scopes=scopes, token_manager_config=token_manager_config
