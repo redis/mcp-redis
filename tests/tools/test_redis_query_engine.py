@@ -14,6 +14,7 @@ from redis.exceptions import RedisError
 from src.tools.redis_query_engine import (
     create_vector_index_hash,
     get_index_info,
+    get_indexed_keys_number,
     get_indexes,
     vector_search_hash,
     hybrid_search,
@@ -589,3 +590,62 @@ class TestRedisQueryEngineOperations:
                 "vector": "<binary value: 4 bytes>",
             }
         ]
+
+    @pytest.mark.asyncio
+    async def test_get_indexed_keys_number_uses_zero_limit_paging(
+        self, mock_redis_connection_manager
+    ):
+        """Counting indexed keys must use LIMIT 0 0 so binary documents are not fetched."""
+        mock_redis = mock_redis_connection_manager
+        mock_ft = Mock()
+        mock_redis.ft.return_value = mock_ft
+        mock_ft.search.return_value = Mock(total=42)
+
+        result = await get_indexed_keys_number("vector_index")
+
+        assert result == "42"
+        mock_redis.ft.assert_called_once_with("vector_index")
+        query = mock_ft.search.call_args[0][0]
+        assert isinstance(query, Query)
+        args = query.get_args()
+        limit_idx = args.index("LIMIT")
+        assert args[limit_idx : limit_idx + 3] == ["LIMIT", 0, 0]
+
+    @pytest.mark.asyncio
+    async def test_get_indexed_keys_number_redis_error(
+        self, mock_redis_connection_manager
+    ):
+        """Redis errors while counting indexed keys return an error message."""
+        mock_redis = mock_redis_connection_manager
+        mock_ft = Mock()
+        mock_redis.ft.return_value = mock_ft
+        mock_ft.search.side_effect = RedisError("Index not found")
+
+        result = await get_indexed_keys_number("missing_index")
+
+        assert result == "Error retrieving number of keys: Index not found"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("search", [vector_search_hash, hybrid_search])
+    async def test_search_deduplicates_builtin_and_repeated_return_fields(
+        self, search, mock_redis_connection_manager, sample_vector
+    ):
+        """Requesting id, score, or duplicate return_fields must not duplicate RETURN args."""
+        mock_redis = mock_redis_connection_manager
+        mock_ft = Mock()
+        mock_redis.ft.return_value = mock_ft
+        mock_ft.search.return_value = Mock(docs=[])
+
+        await search(sample_vector, return_fields=["id", "score", "title", "title"])
+
+        query = mock_ft.search.call_args[0][0]
+        args = query.get_args()
+        return_idx = args.index("RETURN")
+        field_count = args[return_idx + 1]
+        returned = args[return_idx + 2 : return_idx + 2 + field_count]
+        assert returned == ["id", "score", "title"]
+        assert query._return_fields_decode_as == {
+            "id": "utf8",
+            "score": "utf8",
+            "title": None,
+        }
