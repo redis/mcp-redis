@@ -78,12 +78,37 @@ class TestConfigureHTTPTransport:
         assert security is not None
         assert security.enable_dns_rebinding_protection is True
 
-    def test_other_host_drops_host_header_check(self):
+    @pytest.mark.parametrize("host", ["0.0.0.0", "redis-mcp.internal"])
+    def test_other_host_drops_host_header_check(self, host):
+        server = FastMCP("test")
+
+        configure_http_transport(server, host, 8000)
+
+        assert server.settings.transport_security is None
+
+    @pytest.mark.parametrize(
+        "host",
+        ["LOCALHOST", "Localhost", "[::1]", "0:0:0:0:0:0:0:1", "127.0.0.2"],
+    )
+    def test_loopback_variants_keep_host_header_check(self, host):
+        server = FastMCP("test")
+
+        configure_http_transport(server, host, 8000)
+
+        security = server.settings.transport_security
+        assert security is not None
+        assert security.enable_dns_rebinding_protection is True
+
+    def test_reconfiguring_from_public_to_loopback_restores_host_header_check(self):
         server = FastMCP("test")
 
         configure_http_transport(server, "0.0.0.0", 8000)
-
         assert server.settings.transport_security is None
+
+        configure_http_transport(server, "127.0.0.1", 8000)
+        security = server.settings.transport_security
+        assert security is not None
+        assert security.enable_dns_rebinding_protection is True
 
 
 class TestStreamableHTTPEndpoint:
@@ -106,6 +131,28 @@ class TestStreamableHTTPEndpoint:
         response = await _post_initialize(server, "evil.example.com")
 
         assert response.status_code == 421
+
+    @pytest.mark.parametrize(
+        "bind_host, valid_host_header",
+        [
+            ("LOCALHOST", "localhost:8000"),
+            ("[::1]", "[::1]:8000"),
+            ("127.0.0.2", "127.0.0.2:8000"),
+        ],
+    )
+    async def test_loopback_variants_enforce_host_header_check(
+        self, bind_host, valid_host_header
+    ):
+        rejected_server = FastMCP("test")
+        configure_http_transport(rejected_server, bind_host, 8000)
+        rejected = await _post_initialize(rejected_server, "evil.example.com")
+
+        accepted_server = FastMCP("test")
+        configure_http_transport(accepted_server, bind_host, 8000)
+        accepted = await _post_initialize(accepted_server, valid_host_header)
+
+        assert rejected.status_code == 421
+        assert accepted.status_code == 200
 
     async def test_other_host_serves_requests_addressed_to_it(self):
         """Bound to another address, the server is reached under whatever name
@@ -154,6 +201,8 @@ class TestStreamableHTTPAuth:
             ("127.0.0.1", "127.0.0.1:8000"),
             ("0.0.0.0", "redis-mcp.internal:8000"),
             ("::", "redis-mcp.internal:8000"),
+            ("[::1]", "[::1]:8000"),
+            ("[::]", "redis-mcp.internal:8000"),
         ],
     )
     async def test_serves_requests_carrying_the_token(self, host, host_header):

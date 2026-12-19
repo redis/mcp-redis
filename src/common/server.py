@@ -1,10 +1,12 @@
 import importlib
+import ipaddress
 import os
 import pkgutil
 from typing import Iterable, List, Optional
 
 from mcp.server.auth.settings import AuthSettings
 from mcp.server.fastmcp import FastMCP
+from mcp.server.transport_security import TransportSecuritySettings
 
 from src.common.http_auth import JWTTokenVerifier, SharedTokenVerifier
 
@@ -87,6 +89,44 @@ def apply_tool_allowlist(server: FastMCP, allowed_tools: Optional[str]) -> None:
         server.remove_tool(name)
 
 
+def _strip_ipv6_brackets(host: str) -> str:
+    if host.startswith("[") and host.endswith("]"):
+        return host[1:-1]
+    return host
+
+
+def _is_loopback_host(host: str) -> bool:
+    normalized = _strip_ipv6_brackets(host.strip()).lower()
+    if normalized in LOOPBACK_HOSTS:
+        return True
+    try:
+        return ipaddress.ip_address(normalized).is_loopback
+    except ValueError:
+        return False
+
+
+def _loopback_transport_security(host: str) -> TransportSecuritySettings:
+    allowed_hosts = ["127.0.0.1:*", "localhost:*", "[::1]:*"]
+    allowed_origins = [
+        "http://127.0.0.1:*",
+        "http://localhost:*",
+        "http://[::1]:*",
+    ]
+    normalized = _strip_ipv6_brackets(host.strip()).lower()
+    if normalized not in LOOPBACK_HOSTS:
+        addr = ipaddress.ip_address(normalized)
+        host_token = f"[{addr}]" if addr.version == 6 else str(addr)
+        host_pattern = f"{host_token}:*"
+        if host_pattern not in allowed_hosts:
+            allowed_hosts.append(host_pattern)
+            allowed_origins.append(f"http://{host_pattern}")
+    return TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=allowed_hosts,
+        allowed_origins=allowed_origins,
+    )
+
+
 def configure_http_transport(server: FastMCP, host: str, port: int) -> None:
     """Set the address the streamable-http transport listens on.
 
@@ -103,7 +143,9 @@ def configure_http_transport(server: FastMCP, host: str, port: int) -> None:
     """
     server.settings.host = host
     server.settings.port = port
-    if host not in LOOPBACK_HOSTS:
+    if _is_loopback_host(host):
+        server.settings.transport_security = _loopback_transport_security(host)
+    else:
         server.settings.transport_security = None
 
 
@@ -120,7 +162,7 @@ def configure_http_auth(server: FastMCP, token: str) -> None:
     so the server names itself; nothing reads the value as long as no resource
     server URL is set.
     """
-    host = server.settings.host
+    host = _strip_ipv6_brackets(server.settings.host)
     if ":" in host:
         host = f"[{host}]"
     server.settings.auth = AuthSettings(
