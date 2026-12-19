@@ -37,7 +37,14 @@ async def json_set(
 
     try:
         r = RedisConnectionManager.get_connection()
-        r.json().set(name, path, parsed_value)
+        # JSON.SET creates only the last element of a path. It returns nil, not
+        # an error, when the parent is not an existing object. Stop before EXPIRE:
+        # the TTL would land on a document that this call did not change.
+        if not r.json().set(name, path, parsed_value):
+            return (
+                f"Nothing was set at path '{path}' in '{name}': "
+                "the parent of the path is not an existing object. Create it first."
+            )
 
         # EXPIRE with 0 deletes the key, so treat 0 as "no expiration"
         # (as lpush, rpush, zadd and xadd already do).

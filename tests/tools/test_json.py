@@ -59,6 +59,24 @@ class TestJSONOperations:
         assert "Expires" not in result
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("expire_seconds", [None, 60])
+    async def test_json_set_reports_when_nothing_was_written(
+        self, mock_redis_connection_manager, expire_seconds
+    ):
+        """JSON.SET returns nil, not an error, when the parent path is missing.
+
+        The TTL must not land on the document that the call did not change.
+        """
+        mock_redis = mock_redis_connection_manager
+        mock_redis.json.return_value.set.return_value = None
+
+        result = await json_set("test_doc", "$.missing.name", "John", expire_seconds)
+
+        mock_redis.expire.assert_not_called()
+        assert "Nothing was set at path '$.missing.name' in 'test_doc'" in result
+        assert "JSON value set" not in result
+
+    @pytest.mark.asyncio
     async def test_json_set_nested_path(self, mock_redis_connection_manager):
         """Test JSON set operation with nested path."""
         mock_redis = mock_redis_connection_manager
