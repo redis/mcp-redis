@@ -1,5 +1,5 @@
 import json
-from typing import Union, Optional
+from typing import Optional
 
 from redis.exceptions import RedisError
 from redis import Redis
@@ -53,14 +53,14 @@ async def set(
 
 
 @mcp.tool(annotations=READ_ONLY)
-async def get(key: str) -> Union[str, bytes]:
+async def get(key: str) -> str:
     """Get a Redis string value.
 
     Args:
         key (str): The key to retrieve.
 
     Returns:
-        str, bytes: The stored value or an error message. A value that is not
+        str: The stored value or an error message. A value that is not
         UTF-8 text (such as a stored vector) is described by its size instead.
     """
     try:
@@ -76,11 +76,7 @@ async def get(key: str) -> Union[str, bytes]:
             return f"Key {key} does not exist"
 
         if isinstance(value, bytes):
-            try:
-                text = value.decode("utf-8")
-                return text
-            except UnicodeDecodeError:
-                return value
+            return _decode_or_describe(value)
 
         return value
     except RedisError as e:

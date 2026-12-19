@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 import pytest
 from redis.exceptions import ConnectionError, RedisError, TimeoutError
 
+from src.common.server import mcp
 from src.tools.string import get, set
 
 
@@ -102,6 +103,17 @@ class TestStringOperations:
         result = await get("vector_key")
 
         assert result == "<binary value: 4 bytes>"
+
+    @pytest.mark.asyncio
+    async def test_get_direct_binary_bytes_value(self, mock_redis_connection_manager):
+        """Non-UTF-8 bytes returned directly by get() are described and JSON-serializable."""
+        mock_redis = mock_redis_connection_manager
+        mock_redis.get.return_value = b"\xcd\xcc\xcc\x3d"
+
+        assert await get("vector_key") == "<binary value: 4 bytes>"
+
+        _content, structured = await mcp.call_tool("get", {"key": "vector_key"})
+        assert structured["result"] == "<binary value: 4 bytes>"
 
     @pytest.mark.asyncio
     async def test_get_redis_error(self, mock_redis_connection_manager):
