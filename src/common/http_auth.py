@@ -80,6 +80,18 @@ ACCESS_TOKEN_TYPES = ("at+jwt", "application/at+jwt")
 ID_TOKEN_CLAIMS = ("nonce", "at_hash", "c_hash")
 
 
+def _extract_claim_scopes(value: Any) -> list[str]:
+    if isinstance(value, str):
+        return value.split()
+    if isinstance(value, list):
+        scopes: list[str] = []
+        for scope in value:
+            if isinstance(scope, str):
+                scopes.extend(scope.split())
+        return scopes
+    return []
+
+
 def is_access_token(header: dict, claims: dict) -> bool:
     """Tell an access token from an ID token of the same issuer.
 
@@ -96,7 +108,9 @@ def is_access_token(header: dict, claims: dict) -> bool:
     """
     if str(header.get("typ", "")).lower() in ACCESS_TOKEN_TYPES:
         return True
-    if "scope" in claims or "scp" in claims:
+    if _extract_claim_scopes(claims.get("scope")) or _extract_claim_scopes(
+        claims.get("scp")
+    ):
         return True
     return not any(claim in claims for claim in ID_TOKEN_CLAIMS)
 
@@ -111,11 +125,7 @@ def token_scopes(claims: dict) -> list[str]:
     """
     scopes: list[str] = []
     for claim in ("scope", "scp", "roles"):
-        value = claims.get(claim)
-        if isinstance(value, str):
-            scopes.extend(value.split())
-        elif isinstance(value, list):
-            scopes.extend(str(scope) for scope in value)
+        scopes.extend(_extract_claim_scopes(claims.get(claim)))
     return scopes
 
 
@@ -170,7 +180,7 @@ class JWTTokenVerifier(TokenVerifier):
             token=token,
             client_id=client_id,
             scopes=token_scopes(claims),
-            expires_at=claims["exp"],
+            expires_at=int(claims["exp"]),
             subject=claims.get("sub"),
             claims={"iss": claims["iss"]},
         )
