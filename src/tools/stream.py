@@ -58,6 +58,9 @@ async def xrange(key: str, count: int = 1) -> str:
         str: The retrieved stream entries or an error message. A field value
         that is not UTF-8 text is described by its size instead.
     """
+    if count < 1:
+        return "count must be greater than 0"
+
     try:
         r = RedisConnectionManager.get_connection()
         try:
@@ -264,9 +267,10 @@ async def xreadgroup(
             count=count,
             block=block_ms,
         )
+        has_entries = bool(entries) and any(messages for _, messages in entries)
         return (
             str(_decode_group_reply(entries))
-            if entries
+            if has_entries
             else (
                 f"No entries available for consumer '{consumer_name}' in group "
                 f"'{group_name}' on stream '{key}'"
