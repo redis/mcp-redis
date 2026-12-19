@@ -119,6 +119,12 @@ class TestTokenScopes:
     def test_no_scopes(self):
         assert token_scopes({}) == []
 
+    def test_ignores_empty_and_non_string_list_entries(self):
+        assert token_scopes({"scp": ["a", "", "  ", None], "roles": [123, "b"]}) == [
+            "a",
+            "b",
+        ]
+
 
 class TestIsAccessToken:
     @pytest.mark.parametrize("typ", ["at+jwt", "application/at+jwt", "AT+JWT"])
@@ -139,6 +145,21 @@ class TestIsAccessToken:
 
     def test_id_token_with_roles(self):
         assert not is_access_token({}, {"roles": ["a"], "nonce": "n"})
+
+    @pytest.mark.parametrize(
+        "scope_claims",
+        [
+            {"scope": ""},
+            {"scope": "   "},
+            {"scope": None},
+            {"scp": []},
+            {"scp": ["", "  "]},
+            {"scp": [None]},
+        ],
+    )
+    @pytest.mark.parametrize("id_claim", ["nonce", "at_hash", "c_hash"])
+    def test_id_token_with_empty_scope_claim_is_rejected(self, scope_claims, id_claim):
+        assert not is_access_token({"typ": "JWT"}, {**scope_claims, id_claim: "x"})
 
 
 @pytest.mark.usefixtures("issuer_keys")
@@ -222,6 +243,32 @@ class TestJWTTokenVerifier:
 
         assert "Rejected a bearer token: it is an ID token" in caplog.text
         assert token not in caplog.text
+
+    @pytest.mark.parametrize(
+        "extra_claims",
+        [
+            {"scope": "", "nonce": "n-1"},
+            {"scp": [], "at_hash": "h-1"},
+        ],
+        ids=["empty scope string", "empty scp list"],
+    )
+    async def test_rejects_id_token_with_empty_scopes(
+        self, verifier, signing_key, extra_claims
+    ):
+        claims = {"azp": None, "scope": None, **extra_claims}
+        token = make_token(signing_key, **claims)
+
+        assert await verifier.verify_token(token) is None
+
+    async def test_accepts_fractional_numeric_exp(self, verifier, signing_key):
+        exp_float = int(time.time()) + 300.75
+        token = make_token(signing_key, exp=exp_float)
+
+        access = await verifier.verify_token(token)
+
+        assert access is not None
+        assert access.expires_at == int(exp_float)
+        assert isinstance(access.expires_at, int)
 
     async def test_accepts_typed_access_token(self, verifier, signing_key):
         token = make_token(signing_key, typ="at+jwt", scope=None, nonce="n")
