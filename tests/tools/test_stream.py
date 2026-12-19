@@ -149,6 +149,19 @@ class TestStreamOperations:
         assert "Stream empty_stream is empty or does not exist" in result
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("invalid_count", [0, -1, -10])
+    async def test_xrange_count_validation(
+        self, mock_redis_connection_manager, invalid_count
+    ):
+        """Non-positive count must be rejected before querying Redis."""
+        mock_redis = mock_redis_connection_manager
+
+        result = await xrange("test_stream", count=invalid_count)
+
+        mock_redis.xrange.assert_not_called()
+        assert result == "count must be greater than 0"
+
+    @pytest.mark.asyncio
     async def test_xrange_redis_error(self, mock_redis_connection_manager):
         """Test stream range operation with Redis error."""
         mock_redis = mock_redis_connection_manager
@@ -383,6 +396,21 @@ class TestStreamOperations:
         mock_redis.xreadgroup.return_value = []
 
         result = await xreadgroup("test_stream", "workers", "consumer-1")
+
+        assert (
+            result
+            == "No entries available for consumer 'consumer-1' in group 'workers' on stream 'test_stream'"
+        )
+
+    @pytest.mark.asyncio
+    async def test_xreadgroup_empty_per_stream_messages(
+        self, mock_redis_connection_manager
+    ):
+        """Redis returns [[stream, []]] for explicit IDs (e.g. '0') with no pending entries."""
+        mock_redis = mock_redis_connection_manager
+        mock_redis.xreadgroup.return_value = [[b"test_stream", []]]
+
+        result = await xreadgroup("test_stream", "workers", "consumer-1", stream_id="0")
 
         assert (
             result
