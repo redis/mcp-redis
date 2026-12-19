@@ -57,7 +57,7 @@ async def get_indexed_keys_number(index_name: str) -> str:
     """
     try:
         r = RedisConnectionManager.get_connection()
-        total = r.ft(index_name).search(Query("*")).total
+        total = r.ft(index_name).search(Query("*").paging(0, 0)).total
         return str(total)
     except RedisError as e:
         return f"Error retrieving number of keys: {str(e)}"
@@ -108,8 +108,11 @@ def _knn_query(base_query: str, k: int, return_fields: Optional[List[str]]) -> Q
     query = Query(base_query).sort_by("score").paging(0, k).return_fields("id", "score")
     # Read raw bytes: redis-py would silently drop or replace the bytes of a
     # binary field such as the vector, leaving text that looks valid.
+    seen = {"id", "score"}
     for field in return_fields or []:
-        query.return_field(field, decode_field=False)
+        if field not in seen:
+            seen.add(field)
+            query.return_field(field, decode_field=False)
     return query.dialect(2)
 
 
