@@ -3,7 +3,7 @@ import threading
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 
 from redis import Redis
 from redis.client import PubSub
@@ -41,12 +41,14 @@ class Subscription:
     targets: List[str]
     last_accessed_at: float = field(default_factory=time.time)
     lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+    closed: bool = False
 
 
 class SubscriptionManager:
     _subscriptions: Dict[str, Subscription] = {}
     _lock = threading.Lock()
     _stale_slots_reserved = 0
+    _generation = 0
     MAX_ACTIVE_SUBSCRIPTIONS = 50
     STALE_SUBSCRIPTION_TTL_SECONDS = 300
 
@@ -79,6 +81,8 @@ class SubscriptionManager:
         messages: List[Dict[str, Any]] = []
 
         with subscription.lock:
+            if subscription.closed:
+                raise KeyError(subscription_id)
             deadline = time.monotonic() + timeout_seconds
             subscription.last_accessed_at = time.time()
             while len(messages) < max_messages:
@@ -107,6 +111,7 @@ class SubscriptionManager:
         subscription = cls._pop(subscription_id)
 
         with subscription.lock:
+            subscription.closed = True
             try:
                 if subscription.mode == "pattern":
                     subscription.pubsub.punsubscribe(*subscription.targets)
@@ -125,6 +130,7 @@ class SubscriptionManager:
     @classmethod
     def reset(cls) -> None:
         with cls._lock:
+            cls._generation += 1
             subscriptions = list(cls._subscriptions.values())
             cls._subscriptions = {}
             cls._stale_slots_reserved = 0
@@ -132,6 +138,7 @@ class SubscriptionManager:
         for subscription in subscriptions:
             try:
                 with subscription.lock:
+                    subscription.closed = True
                     subscription.pubsub.close()
             except Exception as exc:
                 logger.warning(
@@ -150,8 +157,8 @@ class SubscriptionManager:
             targets=targets,
         )
 
-        stale_subscriptions = cls._collect_stale_subscriptions()
-        cls._close_stale_subscriptions(stale_subscriptions)
+        stale_subscriptions, generation = cls._collect_stale_subscriptions()
+        cls._close_stale_subscriptions(stale_subscriptions, generation)
 
         with cls._lock:
             total_active = len(cls._subscriptions) + cls._stale_slots_reserved
@@ -179,9 +186,10 @@ class SubscriptionManager:
         return subscription
 
     @classmethod
-    def _collect_stale_subscriptions(cls) -> List[Subscription]:
+    def _collect_stale_subscriptions(cls) -> Tuple[List[Subscription], int]:
         now = time.time()
         with cls._lock:
+            generation = cls._generation
             stale_ids = [
                 subscription_id
                 for subscription_id, subscription in cls._subscriptions.items()
@@ -195,29 +203,36 @@ class SubscriptionManager:
                 if subscription_id in cls._subscriptions
             ]
             cls._stale_slots_reserved += len(stale_subscriptions)
-            return stale_subscriptions
+            return stale_subscriptions, generation
 
     @classmethod
     def _close_stale_subscriptions(
-        cls, stale_subscriptions: List[Subscription]
+        cls, stale_subscriptions: List[Subscription], generation: int
     ) -> None:
         failed_to_close: List[Subscription] = []
         for stale_subscription in stale_subscriptions:
             try:
                 with stale_subscription.lock:
                     stale_subscription.pubsub.close()
+                    stale_subscription.closed = True
             except Exception:
                 failed_to_close.append(stale_subscription)
 
-        if failed_to_close:
-            with cls._lock:
+        reinsert_aborted = False
+        with cls._lock:
+            if generation == cls._generation:
                 for subscription in failed_to_close:
                     cls._subscriptions[subscription.subscription_id] = subscription
+                cls._stale_slots_reserved = max(
+                    0, cls._stale_slots_reserved - len(stale_subscriptions)
+                )
+            else:
+                reinsert_aborted = True
 
-        with cls._lock:
-            cls._stale_slots_reserved = max(
-                0, cls._stale_slots_reserved - len(stale_subscriptions)
-            )
+        if reinsert_aborted:
+            for subscription in failed_to_close:
+                with subscription.lock:
+                    subscription.closed = True
 
     @classmethod
     def _pop(cls, subscription_id: str) -> Subscription:
