@@ -339,7 +339,7 @@ async def search_redis_documents(
                             "error": f"Docs search request failed with status {response.status}",
                             "details": error_payload,
                         }
-                    except aiohttp.ContentTypeError:
+                    except (aiohttp.ContentTypeError, json.JSONDecodeError):
                         text_content = await response.text()
                         return {
                             "error": f"Docs search request failed with status {response.status}: {text_content}"
@@ -349,7 +349,7 @@ async def search_redis_documents(
                 try:
                     result = await response.json()
                     return result
-                except aiohttp.ContentTypeError:
+                except (aiohttp.ContentTypeError, json.JSONDecodeError):
                     # If not JSON, return text content
                     text_content = await response.text()
                     return {"error": f"Non-JSON response: {text_content}"}

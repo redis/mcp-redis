@@ -1,6 +1,8 @@
 from functools import partial
 from unittest.mock import MagicMock, patch
 
+from aiohttp import web
+from aiohttp.test_utils import TestServer
 import pytest
 from redis.cluster import RedisCluster
 from redis.exceptions import DataError
@@ -424,3 +426,45 @@ async def test_scan_all_keys_binary_key_name():
         result = await misc.scan_all_keys()
 
     assert result == ["plain", "<binary key: 62696e3a80ff>"]
+
+
+@pytest.mark.asyncio
+async def test_search_redis_documents_http_error_with_invalid_json_body(monkeypatch):
+    """HTTP >=400 with application/json Content-Type and invalid JSON keeps status and body."""
+
+    async def bad_gateway(_request):
+        return web.Response(
+            status=502,
+            text="upstream bad gateway",
+            content_type="application/json",
+        )
+
+    app = web.Application()
+    app.router.add_get("/docs", bad_gateway)
+    async with TestServer(app) as server:
+        monkeypatch.setattr(misc, "MCP_DOCS_SEARCH_URL", str(server.make_url("/docs")))
+        result = await misc.search_redis_documents("What is Redis?")
+
+    assert result == {
+        "error": "Docs search request failed with status 502: upstream bad gateway"
+    }
+
+
+@pytest.mark.asyncio
+async def test_search_redis_documents_ok_with_invalid_json_body(monkeypatch):
+    """HTTP 200 with application/json Content-Type and invalid JSON returns Non-JSON error."""
+
+    async def broken_json(_request):
+        return web.Response(
+            status=200,
+            text="{truncated",
+            content_type="application/json",
+        )
+
+    app = web.Application()
+    app.router.add_get("/docs", broken_json)
+    async with TestServer(app) as server:
+        monkeypatch.setattr(misc, "MCP_DOCS_SEARCH_URL", str(server.make_url("/docs")))
+        result = await misc.search_redis_documents("What is Redis?")
+
+    assert result == {"error": "Non-JSON response: {truncated"}
