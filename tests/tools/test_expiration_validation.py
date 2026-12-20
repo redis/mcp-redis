@@ -44,6 +44,17 @@ class TestNegativeExpiration:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("call, param", WRITE_TOOLS)
+    @pytest.mark.parametrize("value", [9223372036854775808, 9223372036854775])
+    async def test_overflow_expiration_is_rejected_before_any_write(
+        self, mock_redis_connection_manager, call, param, value
+    ):
+        result = await call(value)
+
+        assert f"{param} is too large" in result
+        assert not mock_redis_connection_manager.method_calls
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("call, param", WRITE_TOOLS)
     async def test_zero_expiration_still_means_no_expiration(
         self, mock_redis_connection_manager, call, param
     ):
@@ -73,6 +84,13 @@ class TestCheckExpiration:
 
         assert message is not None
         assert message.startswith("expire must not be negative")
+
+    @pytest.mark.parametrize("value", [9223372036854775808, 9223372036854775])
+    def test_rejects_overflow_and_names_the_parameter(self, value):
+        message = check_expiration(value, "expiration")
+
+        assert message is not None
+        assert message.startswith("expiration is too large")
 
 
 class TestExpireTool:
