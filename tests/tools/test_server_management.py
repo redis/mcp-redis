@@ -2,9 +2,13 @@
 Unit tests for src/tools/server_management.py
 """
 
+from unittest.mock import patch
+
 import pytest
+from redis.cluster import RedisCluster
 from redis.exceptions import ConnectionError, RedisError
 
+from src.common.connection import RedisConnectionManager
 from src.tools.server_management import client_list, dbsize, info
 
 
@@ -19,8 +23,23 @@ class TestServerManagementOperations:
 
         result = await dbsize()
 
-        mock_redis.dbsize.assert_called_once()
+        mock_redis.dbsize.assert_called_once_with()
         assert result == 1000
+
+    @pytest.mark.asyncio
+    async def test_dbsize_targets_only_primaries_in_cluster_mode(
+        self, mock_redis_cluster
+    ):
+        mock_redis_cluster.dbsize.return_value = 7
+        with patch.object(
+            RedisConnectionManager, "get_connection", return_value=mock_redis_cluster
+        ):
+            result = await dbsize()
+
+        mock_redis_cluster.dbsize.assert_called_once_with(
+            target_nodes=RedisCluster.PRIMARIES
+        )
+        assert result == 7
 
     @pytest.mark.asyncio
     async def test_dbsize_zero_keys(self, mock_redis_connection_manager):
