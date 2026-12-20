@@ -1,5 +1,6 @@
 from typing import Union
 
+from redis.cluster import RedisCluster
 from redis.exceptions import RedisError
 
 from src.common.annotations import READ_ONLY
@@ -12,6 +13,9 @@ async def dbsize() -> Union[int, str]:
     """Get the number of keys stored in the Redis database"""
     try:
         r = RedisConnectionManager.get_connection()
+        if isinstance(r, RedisCluster):
+            # redis-py sums DBSIZE replies but only queries one node by default.
+            return r.dbsize(target_nodes=RedisCluster.PRIMARIES)
         return r.dbsize()
     except RedisError as e:
         return f"Error getting database size: {str(e)}"
