@@ -2,6 +2,7 @@ import json
 from typing import List, Optional, Union, Dict, Any
 
 import numpy as np
+from redis.cluster import RedisCluster
 from redis.commands.search.field import VectorField
 from redis.commands.search.index_definition import IndexDefinition
 from redis.commands.search.query import Query
@@ -22,7 +23,15 @@ async def get_indexes() -> str:
     """
     try:
         r = RedisConnectionManager.get_connection()
-        return json.dumps(r.execute_command("FT._LIST"))
+        if isinstance(r, RedisCluster):
+            # FT._LIST has no key, and redis-py 7.1 and later cannot route it
+            # without a target. Older versions sent it to the default node.
+            indexes = r.execute_command(
+                "FT._LIST", target_nodes=RedisCluster.DEFAULT_NODE
+            )
+        else:
+            indexes = r.execute_command("FT._LIST")
+        return json.dumps(indexes)
     except RedisError as e:
         return f"Error retrieving indexes: {str(e)}"
 
