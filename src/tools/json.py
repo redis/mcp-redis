@@ -37,7 +37,9 @@ async def json_set(
 
     try:
         r = RedisConnectionManager.get_connection()
-        r.json().set(name, path, parsed_value)
+        result = r.json().set(name, path, parsed_value)
+        if not result:
+            return f"Path '{path}' does not exist in '{name}'."
 
         # EXPIRE with 0 deletes the key, so treat 0 as "no expiration"
         # (as lpush, rpush, zadd and xadd already do).
