@@ -9,6 +9,7 @@ import pytest
 
 from src.common import config as cfg
 from src.common.config import REDIS_CFG, parse_redis_uri, set_redis_config_from_cli
+from src.common.entraid_auth import create_credential_provider
 
 
 class TestParseRedisURI:
@@ -563,3 +564,18 @@ class TestEnvFlags:
 
         assert config["ssl"] is False
         assert config["cluster_mode"] is False
+
+
+class TestEntraIDAuthEnabled:
+    """REDIS_ENTRAID_AUTH_FLOW selects a flow; unset or empty means no Entra ID."""
+
+    @pytest.mark.parametrize("value", [None, ""])
+    def test_disabled_without_auth_flow(self, value):
+        with patch.dict(cfg.ENTRAID_CFG, {"auth_flow": value}):
+            assert cfg.is_entraid_auth_enabled() is False
+            assert create_credential_provider() is None
+
+    @pytest.mark.parametrize("value", ["service_principal", "unsupported_flow"])
+    def test_enabled_with_auth_flow(self, value):
+        with patch.dict(cfg.ENTRAID_CFG, {"auth_flow": value}):
+            assert cfg.is_entraid_auth_enabled() is True
