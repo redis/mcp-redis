@@ -6,11 +6,13 @@ import json
 from unittest.mock import ANY, Mock, patch
 
 import pytest
+from redis.cluster import RedisCluster
 from redis.commands.search.field import VectorField
 from redis.commands.search.index_definition import IndexDefinition
 from redis.commands.search.query import Query
 from redis.exceptions import RedisError
 
+from src.common.connection import RedisConnectionManager
 from src.tools.redis_query_engine import (
     create_vector_index_hash,
     get_index_info,
@@ -54,6 +56,22 @@ class TestRedisQueryEngineOperations:
         result = await get_indexes()
 
         assert "Error retrieving indexes: Search module not loaded" in result
+
+    @pytest.mark.asyncio
+    async def test_get_indexes_targets_default_node_in_cluster_mode(
+        self, mock_redis_cluster
+    ):
+        """FT._LIST has no key, so in cluster mode the node has to be named."""
+        mock_redis_cluster.execute_command.return_value = ["index1", "index2"]
+        with patch.object(
+            RedisConnectionManager, "get_connection", return_value=mock_redis_cluster
+        ):
+            result = await get_indexes()
+
+        mock_redis_cluster.execute_command.assert_called_once_with(
+            "FT._LIST", target_nodes=RedisCluster.DEFAULT_NODE
+        )
+        assert result == json.dumps(["index1", "index2"])
 
     @pytest.mark.asyncio
     async def test_create_vector_index_hash_success(
