@@ -330,7 +330,8 @@ def set_entraid_config_from_cli(config: dict):
 
 def is_entraid_auth_enabled() -> bool:
     """Check if Entra ID authentication is enabled."""
-    return ENTRAID_CFG["auth_flow"] is not None
+    # An empty value, e.g. from "${REDIS_ENTRAID_AUTH_FLOW:-}", means not configured
+    return bool(ENTRAID_CFG["auth_flow"])
 
 
 def get_entraid_auth_flow() -> str:
