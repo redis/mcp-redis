@@ -112,6 +112,13 @@ class TestParseRedisURI:
 
         assert result["db"] == 0
 
+    def test_parse_uri_db_with_trailing_slash(self):
+        """Test parsing URI with a slash after the database number."""
+        uri = "redis://localhost:6379/5/"
+        result = parse_redis_uri(uri)
+
+        assert result["db"] == 5
+
     def test_parse_uri_invalid_db_in_path(self):
         """Test parsing URI with invalid database number in path."""
         uri = "redis://localhost:6379/invalid"
