@@ -277,10 +277,11 @@ async def scan_all_keys(
         # Raw client: the decoding one fails on a key name that is not UTF-8
         r = RedisConnectionManager.get_connection(decode_responses=False)
 
-        # scan_iter handles the cursor, including the per-node cursors in cluster mode
-        all_keys = [
-            _decode_key(key) for key in r.scan_iter(match=pattern, count=batch_size)
-        ]
+        # scan_iter handles the cursor, including the per-node cursors in cluster mode.
+        # SCAN may return a key more than once, for example when the keyspace shrinks
+        # during the scan, so drop the repeated ones.
+        keys = dict.fromkeys(r.scan_iter(match=pattern, count=batch_size))
+        all_keys = [_decode_key(key) for key in keys]
 
         return all_keys
     except RedisError as e:
