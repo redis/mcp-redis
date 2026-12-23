@@ -2,6 +2,7 @@ from functools import partial
 from unittest.mock import MagicMock, patch
 
 import pytest
+from redis import Redis
 from redis.cluster import RedisCluster
 from redis.exceptions import DataError
 
@@ -424,3 +425,20 @@ async def test_scan_all_keys_binary_key_name():
         result = await misc.scan_all_keys()
 
     assert result == ["plain", "<binary key: 62696e3a80ff>"]
+
+
+@pytest.mark.asyncio
+async def test_scan_all_keys_repeated_key():
+    """SCAN may return a key more than once, scan_all_keys lists it once."""
+    pages = {0: (7, [b"user:1", b"user:2"]), 7: (0, [b"user:3", b"user:1"])}
+    client = MagicMock(spec=Redis)
+    client.scan.side_effect = lambda cursor, **kwargs: pages[int(cursor)]
+    # Run redis-py's own iteration on top of the mocked SCAN
+    client.scan_iter = partial(Redis.scan_iter, client)
+
+    with patch.object(
+        misc.RedisConnectionManager, "get_connection", return_value=client
+    ):
+        result = await misc.scan_all_keys("user:*")
+
+    assert result == ["user:1", "user:2", "user:3"]
