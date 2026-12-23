@@ -327,6 +327,15 @@ def set_entraid_config_from_cli(config: dict):
                 # Convert other values to strings
                 ENTRAID_CFG[key] = str(value)
 
+    # For user-assigned managed identity, use client_id as user_assigned_identity_client_id.
+    # The flow and the identity type can also come from REDIS_ENTRAID_* env values.
+    if (
+        config.get("client_id")
+        and ENTRAID_CFG["auth_flow"] == "managed_identity"
+        and ENTRAID_CFG["identity_type"] == "user_assigned"
+    ):
+        ENTRAID_CFG["user_assigned_identity_client_id"] = str(config["client_id"])
+
 
 def is_entraid_auth_enabled() -> bool:
     """Check if Entra ID authentication is enabled."""

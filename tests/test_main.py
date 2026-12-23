@@ -630,6 +630,59 @@ class TestCLIDefaultsDoNotOverrideEntraIDEnv:
             assert cfg.ENTRAID_CFG[key] == value
 
 
+class TestCLIUserAssignedIdentity:
+    """--entraid-client-id names a user-assigned managed identity, no matter
+    whether options or REDIS_ENTRAID_* select the flow and the identity type."""
+
+    @pytest.mark.parametrize(
+        "args",
+        [
+            [],
+            ["--entraid-auth-flow", "managed_identity"],
+            ["--entraid-identity-type", "user_assigned"],
+            [
+                "--entraid-auth-flow",
+                "managed_identity",
+                "--entraid-identity-type",
+                "user_assigned",
+            ],
+        ],
+    )
+    @patch("src.main.RedisMCPServer")
+    def test_client_id_is_used(self, mock_server_class, monkeypatch, args):
+        from src.common import config as cfg
+
+        for key, value in {
+            "auth_flow": None if "--entraid-auth-flow" in args else "managed_identity",
+            "identity_type": "system_assigned"
+            if "--entraid-identity-type" in args
+            else "user_assigned",
+            "client_id": None,
+            "user_assigned_identity_client_id": None,
+        }.items():
+            monkeypatch.setitem(cfg.ENTRAID_CFG, key, value)
+
+        result = CliRunner().invoke(cli, ["--entraid-client-id", "my-id", *args])
+
+        assert result.exit_code == 0
+        assert cfg.ENTRAID_CFG["user_assigned_identity_client_id"] == "my-id"
+        assert cfg.validate_entraid_config() == (True, "")
+
+    @patch("src.main.RedisMCPServer")
+    def test_client_id_of_service_principal(self, mock_server_class, monkeypatch):
+        from src.common import config as cfg
+
+        monkeypatch.setitem(cfg.ENTRAID_CFG, "auth_flow", "service_principal")
+        monkeypatch.setitem(cfg.ENTRAID_CFG, "client_id", None)
+        monkeypatch.setitem(cfg.ENTRAID_CFG, "user_assigned_identity_client_id", None)
+
+        result = CliRunner().invoke(cli, ["--entraid-client-id", "my-id"])
+
+        assert result.exit_code == 0
+        assert cfg.ENTRAID_CFG["client_id"] == "my-id"
+        assert cfg.ENTRAID_CFG["user_assigned_identity_client_id"] is None
+
+
 class TestCLITransportOptions:
     """--transport, --http-host, --http-port and --http-auth-token select how
     the server is reached."""

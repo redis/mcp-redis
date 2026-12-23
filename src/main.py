@@ -308,14 +308,6 @@ def cli(
     if entraid_retry_delay_ms is not None:
         entraid_config["retry_delay_ms"] = entraid_retry_delay_ms
 
-    # For user-assigned managed identity, use client_id as user_assigned_identity_client_id
-    if (
-        entraid_auth_flow == "managed_identity"
-        and entraid_identity_type == "user_assigned"
-        and entraid_client_id
-    ):
-        entraid_config["user_assigned_identity_client_id"] = entraid_client_id
-
     if entraid_config:
         set_entraid_config_from_cli(entraid_config)
 
