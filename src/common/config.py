@@ -134,7 +134,7 @@ def parse_redis_uri(uri: str) -> dict:
     # Database
     if parsed.path and parsed.path != "/":
         try:
-            config["db"] = int(parsed.path.lstrip("/"))
+            config["db"] = int(parsed.path.strip("/"))
         except ValueError:
             config["db"] = 0
     else:
