@@ -2,6 +2,8 @@
 Unit tests for src/tools/stream.py
 """
 
+import asyncio
+import threading
 from unittest.mock import Mock, patch
 
 import pytest
@@ -324,6 +326,33 @@ class TestStreamOperations:
             block=1000,
         )
         assert result == str(mock_entries)
+
+    @pytest.mark.asyncio
+    async def test_xreadgroup_does_not_block_event_loop(
+        self, mock_redis_connection_manager
+    ):
+        """Test other coroutines keep running while a consumer-group read waits."""
+        mock_redis = mock_redis_connection_manager
+        started, release = threading.Event(), threading.Event()
+        released = []
+
+        def blocking_read(*args, **kwargs):
+            started.set()
+            # Times out if the event loop is stuck until this returns.
+            released.append(release.wait(2))
+            return []
+
+        mock_redis.xreadgroup.side_effect = blocking_read
+
+        read = asyncio.create_task(
+            xreadgroup("test_stream", "workers", "consumer-1", block_ms=1000)
+        )
+        while not started.is_set():
+            await asyncio.sleep(0.01)
+        release.set()
+        await read
+
+        assert released == [True]
 
     @pytest.mark.asyncio
     async def test_xreadgroup_count_validation(self, mock_redis_connection_manager):
