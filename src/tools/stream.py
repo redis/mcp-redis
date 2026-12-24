@@ -1,3 +1,4 @@
+import asyncio
 from typing import Dict, Any, Optional, List
 
 from redis.exceptions import RedisError
@@ -257,7 +258,9 @@ async def xreadgroup(
         # Redis has moved the entry into the pending list, and reading again
         # would deliver different entries.
         r = RedisConnectionManager.get_connection(decode_responses=False)
-        entries = r.xreadgroup(
+        # BLOCK can hold the call for seconds, so wait in a worker thread.
+        entries = await asyncio.to_thread(
+            r.xreadgroup,
             group_name,
             consumer_name,
             {key: stream_id},
