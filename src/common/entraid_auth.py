@@ -6,6 +6,7 @@ Azure authentication flows based on configuration.
 """
 
 import logging
+from concurrent.futures import ThreadPoolExecutor
 
 from src.common.config import (
     ENTRAID_CFG,
@@ -28,6 +29,7 @@ try:
         create_from_default_azure_credential,
         create_from_managed_identity,
         create_from_service_principal,
+        ManagedIdentityIdType,
         ManagedIdentityType,
         TokenManagerConfig,
         RetryPolicy,
@@ -80,19 +82,40 @@ def create_credential_provider():
         token_manager_config = _create_token_manager_config()
 
         if auth_flow == "service_principal":
-            return _create_service_principal_provider(token_manager_config)
+            provider = _create_service_principal_provider(token_manager_config)
         elif auth_flow == "managed_identity":
-            return _create_managed_identity_provider(token_manager_config)
+            provider = _create_managed_identity_provider(token_manager_config)
         elif auth_flow == "default_credential":
-            return _create_default_credential_provider(token_manager_config)
+            provider = _create_default_credential_provider(token_manager_config)
         else:
             raise EntraIDAuthenticationError(
                 f"Unsupported authentication flow: {auth_flow}"
             )
 
+        return _get_credentials_on_worker_thread(provider)
+
     except Exception as e:
         _logger.error("Failed to create Entra ID credential provider: %s", e)
         raise EntraIDAuthenticationError(f"Failed to create credential provider: {e}")
+
+
+def _get_credentials_on_worker_thread(provider):
+    """Make a credential provider run `get_credentials` on a worker thread.
+
+    The tools run on the server's event loop, and redis-py asks for credentials
+    when it connects. The first request also starts the token renewal, and to do
+    that redis-py before 8.2.0 blocks the calling thread until a task on the
+    running loop is done. On the thread of that same loop it never is, and the
+    server hangs. A worker thread has no running loop, so redis-py starts one.
+    """
+    get_credentials = provider.get_credentials
+
+    def get_credentials_on_worker_thread():
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            return executor.submit(get_credentials).result()
+
+    provider.get_credentials = get_credentials_on_worker_thread
+    return provider
 
 
 def _create_token_manager_config():
@@ -142,7 +165,8 @@ def _create_managed_identity_provider(token_manager_config):
         return create_from_managed_identity(
             identity_type=identity_type,
             resource=ENTRAID_CFG["resource"],
-            client_id=ENTRAID_CFG["user_assigned_identity_client_id"],
+            id_type=ManagedIdentityIdType.CLIENT_ID,
+            id_value=ENTRAID_CFG["user_assigned_identity_client_id"],
             token_manager_config=token_manager_config,
         )
 
