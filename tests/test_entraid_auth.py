@@ -2,9 +2,20 @@
 Unit tests for Entra ID authentication in src/common/entraid_auth.py
 """
 
+import asyncio
+import threading
+import time
 from unittest.mock import Mock, patch
 
+import jwt
 import pytest
+from msal import SystemAssignedManagedIdentity, UserAssignedManagedIdentity
+from redis.auth.idp import IdentityProviderInterface
+from redis.auth.token import JWToken
+from redis_entraid.cred_provider import (
+    EntraIdCredentialsProvider,
+    ManagedIdentityIdType,
+)
 
 from src.common.entraid_auth import (
     create_credential_provider,
@@ -162,6 +173,53 @@ class TestCreateCredentialProvider:
         assert "Unsupported authentication flow" in str(exc_info.value)
 
 
+class FakeIdentityProvider(IdentityProviderInterface):
+    """Issues tokens that are valid for three seconds."""
+
+    def request_token(self, force_refresh=False):
+        now = int(time.time())
+        claims = {"oid": "my-oid", "iat": now, "exp": now + 3}
+        return JWToken(jwt.encode(claims, "k" * 32, algorithm="HS256"))
+
+
+class TestGetCredentialsOnEventLoop:
+    """redis-py asks for credentials while a tool runs on the event loop."""
+
+    @patch("src.common.entraid_auth._create_service_principal_provider")
+    @patch.dict(
+        "src.common.entraid_auth.ENTRAID_CFG",
+        {
+            "auth_flow": "service_principal",
+            "token_expiration_refresh_ratio": 0.1,
+            "lower_refresh_bound_millis": 0,
+        },
+    )
+    @patch("src.common.entraid_auth.validate_entraid_config", return_value=(True, ""))
+    @patch("src.common.entraid_auth.is_entraid_auth_enabled", return_value=True)
+    def test_returns_and_keeps_renewing_the_token(
+        self, _mock_is_enabled, _mock_validate, mock_create_provider
+    ):
+        mock_create_provider.side_effect = lambda config: EntraIdCredentialsProvider(
+            FakeIdentityProvider(), config
+        )
+        users = []
+        renewed = threading.Event()
+
+        async def tool():
+            provider = create_credential_provider()
+            # The Redis client registers its callback before it connects
+            provider.on_next(lambda token: renewed.set())
+            users.append(provider.get_credentials()[0])
+
+        # A blocked loop cannot be cancelled, so run it on a thread to give up on
+        thread = threading.Thread(target=asyncio.run, args=(tool(),), daemon=True)
+        thread.start()
+        thread.join(timeout=10)
+
+        assert users == ["my-oid"]
+        assert renewed.wait(timeout=10)
+
+
 class TestCreateTokenManagerConfig:
     """Test cases for _create_token_manager_config function."""
 
@@ -261,7 +319,7 @@ class TestCreateManagedIdentityProvider:
 
         assert result == mock_provider
 
-    @patch("src.common.entraid_auth.create_from_managed_identity")
+    @patch("src.common.entraid_auth.create_from_managed_identity", autospec=True)
     @patch("src.common.entraid_auth.ManagedIdentityType")
     @patch("src.common.entraid_auth.ENTRAID_CFG")
     def test_creates_user_assigned_managed_identity_provider(
@@ -285,11 +343,36 @@ class TestCreateManagedIdentityProvider:
         mock_create_mi.assert_called_once_with(
             identity_type=mock_identity_type,
             resource="https://redis.azure.com/",
-            client_id="test-user-assigned-id",
+            id_type=ManagedIdentityIdType.CLIENT_ID,
+            id_value="test-user-assigned-id",
             token_manager_config=mock_token_config,
         )
 
         assert result == mock_provider
+
+    @pytest.mark.parametrize(
+        "identity_type, expected_identity",
+        [
+            ("system_assigned", SystemAssignedManagedIdentity()),
+            ("user_assigned", UserAssignedManagedIdentity(client_id="my-id")),
+        ],
+    )
+    @patch("redis_entraid.identity_provider.ManagedIdentityClient")
+    def test_redis_entraid_receives_the_identity(
+        self, mock_client, identity_type, expected_identity
+    ):
+        """Go through redis-entraid itself: a mock would accept any argument."""
+        with patch.dict(
+            "src.common.entraid_auth.ENTRAID_CFG",
+            {
+                "identity_type": identity_type,
+                "user_assigned_identity_client_id": "my-id",
+            },
+        ):
+            provider = _create_managed_identity_provider(_create_token_manager_config())
+
+        assert isinstance(provider, EntraIdCredentialsProvider)
+        assert mock_client.call_args.args[0] == expected_identity
 
     @patch("src.common.entraid_auth.ENTRAID_CFG")
     def test_raises_error_on_invalid_identity_type(self, mock_entraid_cfg):
