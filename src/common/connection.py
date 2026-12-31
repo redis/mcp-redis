@@ -3,7 +3,9 @@ from typing import Optional, Type, Union
 
 import redis
 from redis import Redis
+from redis.backoff import NoBackoff
 from redis.cluster import RedisCluster
+from redis.retry import Retry
 
 from src.common.config import REDIS_CFG, is_entraid_auth_enabled
 from src.common.entraid_auth import (
@@ -25,6 +27,7 @@ class RedisConnectionManager:
     # other tool, so they cannot share a single instance.
     _instance: Optional[Redis] = None
     _binary_instance: Optional[Redis] = None
+    _claim_instance: Optional[Redis] = None
 
     @classmethod
     def get_connection(cls, decode_responses=True) -> Redis:
@@ -37,7 +40,19 @@ class RedisConnectionManager:
         return cls._binary_instance
 
     @classmethod
-    def _create_connection(cls, decode_responses: bool) -> Redis:
+    def get_claim_connection(cls) -> Redis:
+        # A lost XAUTOCLAIM reply can mean the entries have already changed owner.
+        # Replaying the command could claim a different page and hide the first.
+        if cls._claim_instance is None:
+            cls._claim_instance = cls._create_connection(
+                decode_responses=False, retry=Retry(NoBackoff(), 0)
+            )
+        return cls._claim_instance
+
+    @classmethod
+    def _create_connection(
+        cls, decode_responses: bool, retry: Optional[Retry] = None
+    ) -> Redis:
         try:
             # Create Entra ID credential provider if configured
             credential_provider = None
@@ -102,6 +117,8 @@ class RedisConnectionManager:
                     # Note: Azure Redis Enterprise with EntraID uses plain text connections
                     # SSL setting is controlled by REDIS_SSL environment variable
 
+            if retry is not None:
+                connection_params["retry"] = retry
             return redis_class(**connection_params)
 
         except redis.exceptions.ConnectionError:
