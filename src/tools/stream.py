@@ -153,6 +153,15 @@ async def xgroup_destroy(key: str, group_name: str) -> str:
         return f"Error destroying consumer group '{group_name}' on stream '{key}': {str(e)}"
 
 
+def _decode_group_name(name: str | bytes) -> str:
+    if isinstance(name, str):
+        return name
+    try:
+        return name.decode("utf-8")
+    except UnicodeDecodeError:
+        return f"<binary group: {name.hex()}>"
+
+
 @mcp.tool(annotations=READ_ONLY)
 async def xinfo_groups(key: str) -> Any:
     """List the consumer groups of a Redis stream. This only reads the stream.
@@ -166,17 +175,18 @@ async def xinfo_groups(key: str) -> Any:
     Returns:
         list: One entry per consumer group, with its name, number of consumers,
         number of pending entries and last delivered entry ID, or an error message.
+        Group names that are not UTF-8 text are shown in hex.
     """
     try:
-        r = RedisConnectionManager.get_connection()
+        raw = RedisConnectionManager.get_connection(decode_responses=False)
         return [
             {
-                "name": g["name"],
-                "consumers": g["consumers"],
-                "pending": g["pending"],
-                "last_delivered_id": g["last-delivered-id"],
+                "name": _decode_group_name(group["name"]),
+                "consumers": group["consumers"],
+                "pending": group["pending"],
+                "last_delivered_id": _utf8(group["last-delivered-id"]),
             }
-            for g in r.xinfo_groups(key)
+            for group in raw.xinfo_groups(key)
         ]
     except RedisError as e:
         return f"Error listing consumer groups on stream '{key}': {str(e)}"

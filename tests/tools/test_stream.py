@@ -705,6 +705,31 @@ class TestStreamOperations:
         ]
 
     @pytest.mark.asyncio
+    async def test_xinfo_groups_binary_names(self, mock_redis_connection_manager):
+        """A binary name must not hide other groups or their pending counts."""
+        mock_redis_connection_manager.xinfo_groups.return_value = [
+            {
+                "name": name,
+                "consumers": 1,
+                "pending": pending,
+                "last-delivered-id": b"1-0",
+            }
+            for pending, name in enumerate([b"billing", b"\xff", b"\xfe"])
+        ]
+
+        groups = await xinfo_groups("orders")
+
+        assert [(group["name"], group["pending"]) for group in groups] == [
+            ("billing", 0),
+            ("<binary group: ff>", 1),
+            ("<binary group: fe>", 2),
+        ]
+        assert all(group["last_delivered_id"] == "1-0" for group in groups)
+        RedisConnectionManager.get_connection.assert_called_once_with(
+            decode_responses=False
+        )
+
+    @pytest.mark.asyncio
     async def test_xinfo_groups_redis_error(self, mock_redis_connection_manager):
         """Test listing consumer groups with Redis error."""
         mock_redis = mock_redis_connection_manager
