@@ -103,9 +103,11 @@ def reset_connection_manager():
 
     RedisConnectionManager._instance = None
     RedisConnectionManager._binary_instance = None
+    RedisConnectionManager._claim_instance = None
     yield
     RedisConnectionManager._instance = None
     RedisConnectionManager._binary_instance = None
+    RedisConnectionManager._claim_instance = None
 
 
 @pytest.fixture(autouse=True)
