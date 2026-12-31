@@ -61,6 +61,7 @@ WRITE_TOOLS = {
     "xgroup_create": {"destructiveHint": False, "idempotentHint": False},
     "xgroup_destroy": {"destructiveHint": True, "idempotentHint": True},
     "xreadgroup": {"destructiveHint": False, "idempotentHint": False},
+    "xautoclaim": {"destructiveHint": True, "idempotentHint": False},
     "xack": {"destructiveHint": False, "idempotentHint": True},
     # string
     "set": {"destructiveHint": True, "idempotentHint": True},
