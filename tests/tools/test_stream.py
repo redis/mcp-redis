@@ -8,6 +8,7 @@ import pytest
 from redis.exceptions import RedisError
 
 from src.common.connection import RedisConnectionManager
+from src.common.server import mcp
 from src.tools.stream import (
     xack,
     xadd,
@@ -18,6 +19,125 @@ from src.tools.stream import (
     xrange,
     xreadgroup,
 )
+
+
+class TestAutoClaim:
+    @pytest.fixture
+    def claim_client(self, mock_redis, monkeypatch):
+        monkeypatch.setattr(
+            RedisConnectionManager, "get_claim_connection", lambda: mock_redis
+        )
+        return mock_redis
+
+    async def test_lost_claim_reply_is_not_retried(self, monkeypatch):
+        from redis.backoff import ExponentialWithJitterBackoff
+        from redis.connection import ConnectionPool
+        from redis.exceptions import TimeoutError
+
+        send = Mock()
+
+        def borrow(pool, *args, **kwargs):
+            connection = pool.make_connection()
+            connection.send_command = send
+            connection.read_response = Mock(side_effect=TimeoutError("lost reply"))
+            return connection
+
+        monkeypatch.setattr(ConnectionPool, "get_connection", borrow)
+        monkeypatch.setattr(ExponentialWithJitterBackoff, "compute", lambda *args: 0)
+        _, result = await mcp.call_tool(
+            "xautoclaim",
+            {
+                "key": "jobs",
+                "group_name": "workers",
+                "consumer_name": "b",
+                "min_idle_ms": 30000,
+            },
+        )
+        assert "lost reply" in result["error"]
+        send.assert_called_once()
+
+    @pytest.mark.parametrize(
+        ("reply", "deleted_ids"),
+        [
+            ([b"0-0", [(None, None), (b"1-0", {b"job": b"index"})]], []),
+            ([b"0-0", [(b"1-0", {b"job": b"index"})], [b"2-0"]], ["2-0"]),
+        ],
+        ids=["redis-6.2", "redis-7"],
+    )
+    async def test_page_through_mcp(self, claim_client, reply, deleted_ids):
+        claim_client.xautoclaim.return_value = reply
+        _, page = await mcp.call_tool(
+            "xautoclaim",
+            {
+                "key": "jobs",
+                "group_name": "workers",
+                "consumer_name": "b",
+                "min_idle_ms": 0,
+            },
+        )
+        assert page == {
+            "next_start_id": "0-0",
+            "entries": [{"id": "1-0", "fields": {"job": "index"}}],
+            "deleted_ids": deleted_ids,
+        }
+        claim_client.xautoclaim.assert_called_once_with(
+            "jobs", "workers", "b", 0, start_id="0-0", count=100
+        )
+
+    async def test_empty_page_can_be_resumed(self, claim_client):
+        claim_client.xautoclaim.side_effect = [
+            [b"12-0", [], [b"1-0"]],
+            [b"0-0", [(b"13-0", {b"\xff": b"\xfe\x80"})], []],
+        ]
+        args = {
+            "key": "jobs",
+            "group_name": "workers",
+            "consumer_name": "b",
+            "min_idle_ms": 30000,
+            "count": 1,
+        }
+        _, first = await mcp.call_tool("xautoclaim", args)
+        assert first == {"next_start_id": "12-0", "entries": [], "deleted_ids": ["1-0"]}
+        _, second = await mcp.call_tool(
+            "xautoclaim", {**args, "start_id": first["next_start_id"]}
+        )
+        assert second["entries"] == [
+            {"id": "13-0", "fields": {"<binary field: ff>": "<binary value: 2 bytes>"}}
+        ]
+        assert claim_client.xautoclaim.call_count == 2
+        claim_client.xautoclaim.assert_called_with(
+            "jobs", "workers", "b", 30000, start_id="12-0", count=1
+        )
+
+    @pytest.mark.parametrize(
+        ("idle", "count", "field"), [(-1, 1, "min_idle_ms"), (0, 0, "count")]
+    )
+    async def test_invalid_arguments(self, claim_client, idle, count, field):
+        _, result = await mcp.call_tool(
+            "xautoclaim",
+            {
+                "key": "jobs",
+                "group_name": "workers",
+                "consumer_name": "b",
+                "min_idle_ms": idle,
+                "count": count,
+            },
+        )
+        assert field in result["error"]
+        claim_client.xautoclaim.assert_not_called()
+
+    async def test_redis_error(self, claim_client):
+        claim_client.xautoclaim.side_effect = RedisError("NOGROUP")
+        _, result = await mcp.call_tool(
+            "xautoclaim",
+            {
+                "key": "jobs",
+                "group_name": "workers",
+                "consumer_name": "b",
+                "min_idle_ms": 1000,
+            },
+        )
+        assert all(word in result["error"] for word in ("jobs", "workers", "NOGROUP"))
 
 
 class TestStreamOperations:
