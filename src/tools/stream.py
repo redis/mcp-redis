@@ -1,3 +1,4 @@
+import asyncio
 from typing import Dict, Any, Optional, List
 
 from redis.exceptions import RedisError
@@ -189,6 +190,16 @@ def _utf8(data: str | bytes) -> str:
     return data.decode("utf-8")
 
 
+def _decode_stream_fields(fields):
+    decoded = {}
+    for name, value in fields.items():
+        field = name if isinstance(name, str) else _decode_or_describe_name(name)
+        decoded[field] = (
+            _decode_or_describe(value) if isinstance(value, bytes) else value
+        )
+    return decoded
+
+
 def _decode_group_reply(entries):
     """Rebuild an XREADGROUP reply as text.
 
@@ -198,20 +209,10 @@ def _decode_group_reply(entries):
     """
     decoded = []
     for stream_name, messages in entries:
-        rows = []
-        for entry_id, fields in messages:
-            decoded_fields = {}
-            for name, value in fields.items():
-                field = (
-                    name if isinstance(name, str) else _decode_or_describe_name(name)
-                )
-                if isinstance(value, str):
-                    decoded_fields[field] = value
-                elif isinstance(value, bytes):
-                    decoded_fields[field] = _decode_or_describe(value)
-                else:
-                    decoded_fields[field] = value
-            rows.append((_utf8(entry_id), decoded_fields))
+        rows = [
+            (_utf8(entry_id), _decode_stream_fields(fields))
+            for entry_id, fields in messages
+        ]
         decoded.append((_utf8(stream_name), rows))
     return decoded
 
@@ -277,6 +278,61 @@ async def xreadgroup(
             f"Error reading from stream {key} with consumer group '{group_name}': "
             f"{str(e)}"
         )
+
+
+# Reassigns ownership and, on Redis 7+, removes dangling pending references.
+@mcp.tool(annotations=WRITE_DESTRUCTIVE_NOT_IDEMPOTENT)
+async def xautoclaim(
+    key: str,
+    group_name: str,
+    consumer_name: str,
+    min_idle_ms: int,
+    start_id: str = "0-0",
+    count: int = 100,
+) -> dict[str, Any]:
+    """Claim a page of idle pending entries for a stream consumer (Redis 6.2+).
+
+    Set min_idle_ms to the minimum idle time before taking ownership; zero
+    makes even active workers' pending entries eligible. Start at "0-0".
+    Pass next_start_id to continue, even if entries is empty, until Redis
+    returns "0-0". Count limits the number of entries claimed per call.
+
+    Each entry has an id and fields. Non-UTF-8 values are described by size.
+    Redis 7+ also reports deleted_ids cleared from the pending list.
+    Use xack after successfully processing a claimed entry.
+    """
+    if min_idle_ms < 0:
+        return {"error": "min_idle_ms must be greater than or equal to 0"}
+    if count < 1:
+        return {"error": "count must be greater than 0"}
+
+    try:
+        r = RedisConnectionManager.get_claim_connection()
+        reply = await asyncio.to_thread(
+            r.xautoclaim,
+            key,
+            group_name,
+            consumer_name,
+            min_idle_ms,
+            start_id=start_id,
+            count=count,
+        )
+        next_id, messages = reply[:2]
+        deleted_ids = reply[2] if len(reply) > 2 else []
+        return {
+            "next_start_id": _utf8(next_id),
+            # Redis 6.2 can return a nil item for a deleted pending entry.
+            "entries": [
+                {"id": _utf8(entry_id), "fields": _decode_stream_fields(fields)}
+                for entry_id, fields in messages
+                if entry_id is not None
+            ],
+            "deleted_ids": [_utf8(entry_id) for entry_id in deleted_ids],
+        }
+    except RedisError as e:
+        return {
+            "error": f"Error claiming entries on stream '{key}' for group '{group_name}': {e}"
+        }
 
 
 @mcp.tool(annotations=WRITE_ADDITIVE_IDEMPOTENT)

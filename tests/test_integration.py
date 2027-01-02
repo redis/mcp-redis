@@ -13,6 +13,7 @@ import time
 import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 
@@ -27,6 +28,52 @@ def _redis_available():
         return True
     except Exception:
         return False
+
+
+@pytest.mark.integration
+async def test_xautoclaim_consumer_handoff(monkeypatch):
+    """A replacement worker can claim and acknowledge another worker's pending job."""
+    from redis import Redis
+    from src.common.connection import RedisConnectionManager
+    from src.common.server import mcp, load_tools
+
+    if not _redis_available():
+        pytest.skip("requires a local Redis server")
+    with Redis(host="localhost", port=6379) as client:
+        version = client.info("server")["redis_version"].split(".")
+        if tuple(map(int, version[:2])) < (6, 2):
+            pytest.skip("XAUTOCLAIM requires Redis 6.2+")
+
+        load_tools()
+        monkeypatch.setattr(
+            RedisConnectionManager, "get_connection", lambda **kw: client
+        )
+        monkeypatch.setattr(
+            RedisConnectionManager, "get_claim_connection", lambda: client
+        )
+        key = f"test:xautoclaim:{uuid4().hex}"
+        try:
+            entry_id = client.xadd(key, {"job": "index"}).decode()
+            client.xgroup_create(key, "workers", id="0-0")
+            client.xreadgroup("workers", "original", {key: ">"})
+            _, page = await mcp.call_tool(
+                "xautoclaim",
+                {
+                    "key": key,
+                    "group_name": "workers",
+                    "consumer_name": "replacement",
+                    "min_idle_ms": 0,
+                },
+            )
+            assert page["entries"] == [{"id": entry_id, "fields": {"job": "index"}}]
+            pending = client.xpending_range(key, "workers", "-", "+", 1)
+            assert pending[0]["consumer"] == b"replacement"
+            await mcp.call_tool(
+                "xack", {"key": key, "group_name": "workers", "entry_ids": [entry_id]}
+            )
+            assert client.xpending(key, "workers")["pending"] == 0
+        finally:
+            client.delete(key)
 
 
 def _create_server_process(project_root):
@@ -386,6 +433,7 @@ class TestMCPServerIntegration:
             "xgroup_destroy",
             "xinfo_groups",
             "xreadgroup",
+            "xautoclaim",
             "xack",
             "xrange",
             "xdel",
@@ -422,7 +470,7 @@ class TestMCPServerIntegration:
         tool_names = [tool["name"] for tool in tools]
 
         # Expected tool count (based on @mcp.tool() decorators in codebase)
-        expected_tool_count = 54
+        expected_tool_count = 55
         assert len(tools) == expected_tool_count, (
             f"Expected {expected_tool_count} tools, but got {len(tools)}"
         )
@@ -474,6 +522,7 @@ class TestMCPServerIntegration:
             "vector_search_hash",
             "xack",
             "xadd",
+            "xautoclaim",
             "xdel",
             "xgroup_create",
             "xgroup_destroy",
@@ -507,6 +556,7 @@ class TestMCPServerIntegration:
                 "xinfo_groups",
                 "xrange",
                 "xreadgroup",
+                "xautoclaim",
                 "xack",
             ],
             "json": ["json_get", "json_set", "json_del"],

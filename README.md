@@ -75,6 +75,7 @@ This MCP Server provides tools to manage the data stored in Redis.
 - `sorted set` tools to manage data for e.g. leaderboards, priority queues, or time-based analytics with score-based ordering.
 - `pub/sub` functionality to publish messages, create stateful channel or pattern subscriptions, and read queued messages using returned subscription handles. Useful for real-time notifications, chat applications, or distributing updates to multiple clients.
 - `streams` tools to add, read, delete, list, create and destroy consumer groups, and acknowledge processed entries in data streams. Useful for event sourcing, activity feeds, and worker-based event processing with Redis Streams consumer groups.
+  If a worker stops before acknowledging a message, a replacement consumer can use `xautoclaim` (Redis 6.2+) with a minimum idle time in milliseconds. Pass the returned `next_start_id` into the next call until it is `0-0`. Acknowledge each recovered entry with `xack` after processing it.
 - `JSON` tools to store, retrieve, and manipulate JSON documents in Redis. Useful for complex nested data structures, document databases, or configuration management with path-based access.
 
 Additional tools.
